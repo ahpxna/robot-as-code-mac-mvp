@@ -169,7 +169,7 @@ class BoxingEnv(gym.Env):
         body = rot.T @ (d.geom(other + "torso").xpos - pos)
         nearest = min(float(np.linalg.norm((rot.T @ (d.geom(other + g).xpos - pos))[:2]))
                       for g in ("L_glove", "R_glove", "torso", "head"))
-        return OpponentEstimate(now, head, body, np.zeros((0, 3)), head, float(np.linalg.norm(head[:2])),
+        return OpponentEstimate(now, head, body, np.zeros((0, 3)), head, body, float(np.linalg.norm(head[:2])),
                                 math.atan2(head[1], head[0]), nearest)
 
     def _collect(self) -> float:

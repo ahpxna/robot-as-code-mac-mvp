@@ -158,6 +158,62 @@ class BalanceAndMovesTests(unittest.TestCase):
 
 
 @unittest.skipIf(mujoco is None, "MuJoCo not installed")
+class KickTests(unittest.TestCase):
+    def _kick(self, name, gap, count, seconds, target=None):
+        """Red kicks `count` times; returns the referee and what the kicking leg and the body did."""
+        from robotcode.humanoid import rot_z
+        from robotcode.kicks import KickExecutor
+        from robotcode.match import Referee
+        arena, m, d = _arena(gap)
+        f = _fighters(arena, m, d)
+        ref = Referee(m, d, arena)
+        c, robot, bal, mv = f["red"]
+        kicks = KickExecutor(c.spec, bal)
+        ankle = d.body(f"red_{kicks.leg_of(name)}_foot")
+        base = d.body("red_base")
+        out = {"height": [], "tilt": [], "reach": []}
+        for tick in range(int(seconds * 100)):
+            now = tick * 0.01
+            rot = base.xmat.reshape(3, 3)
+            level = rot_z(-math.atan2(rot[1, 0], rot[0, 0]))
+            if now > 1.5 and len(kicks.thrown) < count and bal.ready:
+                aim = target if target is not None else level @ (d.geom("blue_torso").xpos - base.xpos)
+                if kicks.start(name, bal.status.pelvis + rot_z(bal.heading()) @ aim, now):
+                    out["reach"].append(0.0)
+            for who, (_, r, b, mover) in f.items():
+                s = r.read_state()
+                if who == "red":
+                    kicks.update(s)
+                r.command_joints(b.update(s, mover.update(now, s)))
+            for _ in range(5):
+                mujoco.mj_step(m, d)
+                ref.after_step()
+            out["height"].append(base.xpos[2])
+            out["tilt"].append(math.degrees(math.acos(min(1.0, base.xmat[8]))))
+            if out["reach"] and ankle.xpos[2] >= 0.35:
+                out["reach"][-1] = max(out["reach"][-1], (level @ (ankle.xpos - base.xpos))[0])
+        self.assertFalse(bal.stepping)                                     # both feet back on the floor
+        self.assertEqual(len(kicks.thrown), count)
+        self.assertEqual(kicks.aborted, 0)
+        self.assertEqual(ref.knockdowns, [])
+        self.assertGreater(min(out["height"]), 0.60)
+        self.assertLess(max(out["tilt"]), 15)
+        return ref, out
+
+    def test_ten_front_kicks_in_a_row(self):
+        _, out = self._kick("front_kick", 2.4, count=10, seconds=40, target=np.array([0.8, 0.0, 0.28]))
+        self.assertGreater(min(out["reach"]), 0.40)
+
+    def test_kicks_land_and_are_scored(self):
+        for name, gap, part in (("front_kick", 0.80, "body"), ("low_kick", 0.70, "leg")):
+            with self.subTest(name):
+                ref, _ = self._kick(name, gap, count=1, seconds=5)
+                landed = [e for e in ref.events if e.attacker == "red" and e.weapon == "kick" and e.target == part]
+                self.assertTrue(landed, ref.events)
+                self.assertGreater(ref.score()["red"], 0)
+
+
+@unittest.skipIf(mujoco is None, "MuJoCo not installed")
 class PerceptionTests(unittest.TestCase):
     def test_tracker_finds_opponent_head(self):
         from robotcode.boxing import OpponentTracker

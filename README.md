@@ -12,7 +12,7 @@ that a real robot driver can implement later.
 | `helper_rover` | 25 kg wheeled mobile manipulator, lift + telescoping arm, gripper | fetch and deliver objects |
 | `spider_bot` | 1.4 kg eight-legged walker, 24 servos | walk under furniture, search, fold into a compact spider "logo" |
 | `scout` | arm-less wheeled rover | patrol and search |
-| `humanoid_boxer` | 1.3 m, 47 kg biped, 21 servos, padded gloves | box another robot in a ring: balance, footwork, punches, camera tracking |
+| `humanoid_boxer` | 1.3 m, 47 kg biped, 21 servos, padded gloves | box another robot in a ring: balance, footwork, punches, kicks, camera tracking |
 
 You give it a task in Vietnamese or English:
 
@@ -171,7 +171,8 @@ src/robotcode/
   evaluate.py      episodes and benchmarks              cli.py             command line
   humanoid.py      humanoid joints, stances, leg IK      balance.py         capture-point balance + footwork
   boxing.py        punches, arm IK, opponent tracker     arena.py           ring + namespaced robots
-  match.py         referee, scripted boxer, matches      rl/boxing_env.py   Gymnasium env (tactics)
+  match.py         referee, scripted boxer, matches      kicks.py           front kick, low kick
+  rl/boxing_env.py Gymnasium env (tactics)               mjx/stepping_env.py  MJX env skeleton (stepping)
 scripts/train_boxing.py   PPO training / evaluation
 tests/             unit, physics, sensor, legged-robot and mission tests
 tasks/ablation/    the same task with sensors switched off (to measure what they buy)

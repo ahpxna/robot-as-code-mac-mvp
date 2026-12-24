@@ -84,13 +84,13 @@ python -m robotcode.match --bench 12 --rounds 1      # 12 trận song song + th�
 python -m robotcode.match --rounds 1 --video build/video/tran_dau.mp4   # quay video (không cần màn hình)
 ```
 
-Mỗi võ sĩ tự **giữ thăng bằng** (capture point, ước lượng trọng tâm từ IMU + động học chân, tự hiệu chỉnh sai số IMU lúc khởi động), **di chuyển chân** kiểu boxing (bước tới – kéo chân sau, xoay người), **tìm đối thủ bằng camera** (sai số đầu ~2 cm), **ra đòn** jab / cross / hook / đấm thân (IK tay, ngắm vào khe hở của thế thủ, rút tay ngay khi chạm), **đỡ đòn** và **phản đòn**. Trọng tài tính điểm (đầu 2, thân 1), đếm knock-down (10 s là KO), tách hai võ sĩ khi ôm ghì.
+Mỗi võ sĩ tự **giữ thăng bằng** (capture point, ước lượng trọng tâm từ IMU + động học chân, tự hiệu chỉnh sai số IMU lúc khởi động), **di chuyển chân** kiểu boxing (bước tới – kéo chân sau, xoay người), **tìm đối thủ bằng camera** (sai số đầu ~2 cm), **ra đòn** jab / cross / hook / đấm thân (IK tay, ngắm vào khe hở của thế thủ, rút tay ngay khi chạm), **đá** (đá tống trước bằng chân sau, đá thấp vào đùi bằng chân trước), **đỡ đòn** và **phản đòn**. Trọng tài tính điểm (đầu 2, thân 1, chân 1 nếu là cú đá), đếm knock-down (10 s là KO), tách hai võ sĩ khi ôm ghì.
 
 Phong cách đánh (`tasks/boxing/styles.yaml`): `pressure` (áp sát), `counter` (phản đòn), `outboxer` (giữ khoảng cách). Luật trận: `tasks/boxing/exhibition.yaml`.
 
-Học tăng cường (chiến thuật) cho máy có/không có GPU: `pip install -e '.[rl]'` rồi `python scripts/train_boxing.py --timesteps 200000`. Ghi chú chuyển sang PC NVIDIA (MuJoCo MJX): `docs/HUMANOID_BOXING.md`.
+Học tăng cường (chiến thuật) cho máy có/không có GPU: `pip install -e '.[rl]'` rồi `python scripts/train_boxing.py --timesteps 200000`. Thiết kế cho bước đỡ phản xạ, tự đứng dậy, nhảy, xoay người (train trên PC NVIDIA bằng MuJoCo MJX): `docs/DYNAMIC_SKILLS.md`.
 
-Giới hạn: chưa tự đứng dậy sau khi ngã; bị đẩy mạnh (>~20 N·s) hoặc dính đòn khi đang đứng một chân thì có thể ngã; bước chân còn chậm.
+Giới hạn: chưa nhảy, chưa xoay người đá; đá tống còn chậm (2,1 s) nên trong trận hay trúng chân thay vì thân; chưa tự đứng dậy sau khi ngã; bị đẩy mạnh (>~20 N·s) hoặc dính đòn khi đang đứng một chân thì có thể ngã; bước chân còn chậm.
 
 ## Cảm biến của robot giúp việc
 
@@ -107,7 +107,7 @@ Vật đang kẹp trong tay được lọc khỏi dữ liệu LiDAR 3D (giống 
 ## Kiểm thử và đo lường
 
 ```bash
-python -m unittest discover -s tests -v        # 62 test: đơn vị, vật lý, nhiệm vụ, nhận diện, robot boxing (test cần [vision]/[rl] tự bỏ qua nếu chưa cài)
+python -m unittest discover -s tests -v        # 64 test: đơn vị, vật lý, nhiệm vụ, nhận diện, robot boxing (test cần [vision]/[rl] tự bỏ qua nếu chưa cài)
 python -m robotcode.evaluate --episodes 20     # mỗi nhiệm vụ 20 lần với vị trí ngẫu nhiên
 ```
 

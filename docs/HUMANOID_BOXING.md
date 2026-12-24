@@ -34,7 +34,8 @@ head camera (RGB-D) ─► OpponentTracker ─► opponent head / torso / neares
 ScriptedBoxer (style) ───────────────┤  distance & angle management, combos, blocks, counters
                                      ▼
 MoveExecutor ─ arm IK, straight-line fist paths, hooks, snap-back on contact ─► arm + waist targets
-BalanceController ─ capture-point stance control + footwork ─► leg targets
+KickExecutor ─ path of the kicking foot, re-aimed at the opponent ─┐
+BalanceController ─ capture-point stance control + footwork ───────┴─► leg targets
                                      ▼
 SimRobot (HAL, namespaced 'red_' / 'blue_')  ─►  MuJoCo
 Referee (simulator ground truth): hits, knockdowns, clinch breaks, scores
@@ -71,6 +72,17 @@ least (clearance of the punch line from the opponent's points seen by the camera
 back as soon as its glove feels contact, once the fist has covered 60 % of its path; earlier
 contacts are glove clashes.
 
+**Kicks** (`kicks.py`, `kind: kick` in `moves:`): a front push kick with the rear leg to the belly and
+a low kick with the lead leg to the thigh. To the balance controller a kick is a long footstep:
+
+- The weight shifts onto the standing foot, the leg folds, extends, holds, folds and lands where
+  the stance wants it. The strike is re-aimed at every camera frame until the leg extends.
+- On one leg the pelvis leans against the swinging leg (counterweight), and the torques of the
+  whole body including the leg's acceleration are fed forward (inverse dynamics). Joint
+  limits are approached smoothly: a hard clamp made the accelerations jump and cost 1 kick in 5.
+- A kick starts only when the weight is back between the feet, and turns back when the capture point
+  leaves its reference by more than `kick_abort_error`.
+
 **Perception**: the opponent is segmented by shell colour in the head camera, back-projected
 with depth and transformed with the robot's own kinematics and IMU tilt. Head error ~2 cm at
 0.6–1.4 m. Up close, the nearest visible point of the opponent is used to back off.
@@ -80,7 +92,9 @@ with depth and transformed with the robot's own kinematics and IMU tilt. Head er
 (block or counter). Footwork happens only when clearly needed (every step is time on one foot).
 
 **Referee**: a glove contact on the opponent's head or torso whose peak force reaches
-`hit_force` is a landed punch (head 2, body 1 point); contact on gloves or arms is blocked. A
+`hit_force` is a landed punch (head 2, body 1 point); contact on gloves or arms is blocked. A foot or
+shin counts as a kick (head 2, body 1, leg 1) when its ankle is at least `kick_height` up and the
+kicker is standing; lower contacts are footwork. A
 robot is down when anything but its feet touches the canvas (or its pelvis drops below 0.4 m);
 ten seconds down is a knockout. Contact between the robots that lasts much longer than a punch is
 a clinch: the referee calls *break* and both robots receive the signal, as from a competition
@@ -93,8 +107,12 @@ referee box.
 | Footwork: advance ×3, retreat ×3, side steps, turns ±20–30°, queued moves; 5 seeds each | 30 / 30 without a fall, max tilt ≤ 12° |
 | Push recovery standing (0.1 s push on the torso) | 16–20 N·s in every direction (no balance control: 8–16) |
 | Punching in the air: 15 punches of each type per run, 3 seeds | 15 / 15 runs standing, capture-point error < 5 cm |
+| Front kick in the air, 8 seeds × 10 in a row | 80 / 80 complete, no fall, tilt ≤ 8.4°, pelvis ≥ 0.65 m, foot 0.65 m in front of the pelvis; 2.1 s per kick |
+| Front kick at a standing opponent, 6 seeds per distance | 0.80 and 0.82 m: body 12 / 12 (167–556 N); 0.78 m: 2 body, 4 leg; 0.85 m: misses |
+| Low kick at a standing opponent, 6 seeds per distance | 0.64, 0.70 and 0.76 m: leg 18 / 18 (211–717 N); 1.1 s per kick |
 | Opponent tracker vs ground truth | head ~2 cm, torso ~6 cm |
-| Matches: 12 seeds × one 45 s round (`--bench 12 --rounds 1`) | 8 / 12 go the distance, 0.67 knockdowns per match, 16 punches thrown and 3.2 landed per match |
+| Matches: 36 seeds × one 45 s round (`--bench 36 --rounds 1`) | 22 / 36 go the distance, 0.58 knockdowns, 16 punches thrown and 3.9 landed, 0.8 kicks thrown and 0.8 landed per match |
+| The same 36 matches without kicks | 19 / 36 go the distance, 0.72 knockdowns, 16 punches thrown and 3.2 landed (the difference is within chance) |
 
 ## Reinforcement learning
 
@@ -119,22 +137,21 @@ uses the robot's own camera tracker as on hardware.
 The tactics environment is CPU-bound Python (≈1× real time per environment) and is meant for a
 laptop. The GPU pays off for **low-level skills** trained end to end:
 
-- Port the robot to MuJoCo MJX (or `mujoco_playground` / Brax): the same MJCF, without the camera
-  and with simplified contacts (capsule/box only, fewer contact pairs); thousands of parallel
-  environments on one GPU.
-- Train joint-level policies there: push recovery with stepping, walking, getting up after a
-  knockdown, punches. Typical: PPO with domain randomisation (mass, friction, servo gains, IMU
-  bias, latency), tens of millions of steps in under an hour.
+- [DYNAMIC_SKILLS.md](DYNAMIC_SKILLS.md) is the design for stepping, getting up, jumping and spinning:
+  what this body can do, the learning problem, how a policy plugs in, milestones.
+- `src/robotcode/mjx/stepping_env.py` is the first environment (push recovery and footwork) for MuJoCo
+  MJX, a skeleton that has not run on a GPU yet. `python -m robotcode.mjx.stepping_env` checks it.
 - What does not port as is: Python-side controllers (`BalanceController`, `MoveExecutor`, the
-  tracker) run per environment on the CPU; rendering for the camera is not available in MJX
-  (use privileged observations or a learned state estimator for training, the camera at test
-  time).
+  tracker) run per environment on the CPU.
 - Keep the hierarchy: a learned low-level policy replaces `BalanceController.update` behind the
   same interface; the tactics policy and the referee stay unchanged.
 
 ## Limits
 
 - No get-up skill: a knocked-down robot stays down (a learned get-up is the obvious next RL task).
+- No jump and no spinning kick; the budget is in [DYNAMIC_SKILLS.md](DYNAMIC_SKILLS.md).
+- Kicks score points but do not knock a standing opponent down. The front kick is slow: in a match the opponent
+  walks in meanwhile, and it lands on the leg instead of the body (6 of 6 front kicks in 16 matches).
 - No reactive stepping for large pushes: above ~20 N·s the robot falls; some knockdowns in
   matches come from a punch or a glove clash while on one foot.
 - Footwork is quasi-static (~0.1 m per 1.9 s step pair); the robots do not circle quickly.

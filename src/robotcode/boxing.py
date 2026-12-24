@@ -89,7 +89,7 @@ class MoveExecutor:
 
     def __init__(self, spec: dict, body: HumanoidBody, lead: str = "L"):
         self.spec = spec
-        self.moves = spec.get("moves", {})
+        self.moves = {n: m for n, m in spec.get("moves", {}).items() if m.get("kind") != "kick"}   # kicks: robotcode.kicks
         self.ik = ArmIK(spec, body)
         self.lead = lead
         self.rear = "R" if lead == "L" else "L"
@@ -245,6 +245,7 @@ class OpponentEstimate:
     body: np.ndarray
     points: np.ndarray          # opponent surface points (pelvis frame), subsampled
     head_odom: np.ndarray       # stance (odometry) frame
+    body_odom: np.ndarray
     distance: float             # pelvis -> opponent head, horizontal
     bearing: float              # relative to the pelvis heading, rad (+ = to the left)
     nearest: float = math.inf   # closest opponent point, horizontal from the pelvis (reliable up close)
@@ -313,7 +314,7 @@ class OpponentTracker:
         r_sp = rot_z(balance.heading()) @ tilt
         base = st.pelvis if st is not None else np.zeros(3)
         step = max(1, len(pts) // 400)
-        self.estimate = OpponentEstimate(state.stamp, head, body, pts[::step], r_sp @ head + base,
+        self.estimate = OpponentEstimate(state.stamp, head, body, pts[::step], r_sp @ head + base, r_sp @ body + base,
                                          float(np.linalg.norm(head_lvl[:2])),
                                          math.atan2(head_lvl[1], head_lvl[0]),
                                          float(np.percentile(np.linalg.norm(level[:, :2], axis=1), 2)))

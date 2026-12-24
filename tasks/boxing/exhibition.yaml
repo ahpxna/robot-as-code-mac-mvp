@@ -11,7 +11,8 @@ rules:
   round_s: 45               # simulated seconds
   break_s: 0                # corners are not simulated between rounds
   count_s: 10               # knockdown count
-  points: {head: 2, body: 1, knockdown: 5}
-  hit_force: 60             # N: glove contact force that counts as a landed punch
+  points: {head: 2, body: 1, leg: 1, knockdown: 5}   # leg: kicks only
+  hit_force: 60             # N: contact force that counts as a landed punch or kick
+  kick_height: 0.20         # m: ankle at least this high, else it is footwork and not a kick
   clinch_gap: 0.50          # m between the fighters' pelvises: locked up
   clinch_break_s: 0.4       # the referee calls 'break' after this long

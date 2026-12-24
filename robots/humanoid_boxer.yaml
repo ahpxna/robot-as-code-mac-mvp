@@ -93,9 +93,54 @@ moves:                                  # robotcode.boxing: punches aimed by arm
     extend_s: 0.26
     hold_s: 0.04
     retract_s: 0.36
+  # Kicks (robotcode.kicks). leg: lead / rear; lengths in metres. chamber = ankle of the folded leg:
+  # forward and outward of its hip, height above the floor; the strike is aimed at the opponent:
+  # standoff = ankle to torso centre, height = ankle above the floor, side = offset away from the body.
+  # range = distance to the opponent (pelvis to head) from which it lands.
+  front_kick:                           # rear-leg push kick (teep): the sole lands on the belly
+    kind: kick
+    leg: rear
+    range: [0.77, 0.84]
+    chamber: [0.13, 0.02, 0.36]
+    standoff: 0.05
+    height: 0.60
+    side: -0.02
+    drive: 0.015                        # weight this far forward of the middle of the stance sole
+    reach: 0.62                         # hip to ankle at most (leg: 0.66): the knee stays bent
+    chamber_toes_up: 25                 # ankle flexion (deg)
+    strike_toes_up: 5
+    lean_back_deg: 6
+    rise: 0.02                          # stands taller on the stance leg
+    lift_s: 0.55
+    extend_s: 0.45
+    hold_s: 0.04
+    retract_s: 0.45
+    lower_s: 0.60
+  low_kick:                             # lead-leg low roundhouse to the inside of the opponent's front leg
+    kind: kick
+    leg: lead
+    range: [0.64, 0.76]
+    chamber: [0.08, 0.12, 0.26]
+    chamber_hip_yaw: 0                  # knee points ahead, the hip swings the leg sideways
+    strike_hip_yaw: 0
+    standoff: 0.18
+    height: 0.32
+    side: -0.16
+    reach: 0.60
+    chamber_toes_up: 0
+    strike_toes_up: -10
+    lean_back_deg: 0
+    rise: 0.02
+    lift_s: 0.30
+    extend_s: 0.22
+    hold_s: 0.04
+    retract_s: 0.26
+    lower_s: 0.30
 
 boxing:
   glove_contact: 15                     # N on a glove's impact sensor: the punch connected, snap back
+  foot_contact: 25                      # N on the sole of a kicking foot: the kick connected, pull back
+  kick_abort_error: 0.07                # m of capture-point error on one leg: put the foot down at once
 
 balance:                                # robotcode.balance (capture-point stance control)
   dcm_gain: 0.7                         # pelvis shift per metre of capture-point error
@@ -113,6 +158,12 @@ gait:                                   # boxing footwork (step-drag), robotcode
   lift: 0.07
   com_inset: 0.035                      # pressure point inside the stance foot, towards the swing foot
   lift_tolerance: 0.04                  # m of capture-point error allowed at lift-off (else wait / abort)
+
+kick_stance:                            # standing on one leg during a kick, robotcode.balance
+  com_inset: 0.01                       # m; closer to the middle of the sole than for a quick step
+  torque_feedforward: 1.0               # share of the inverse-dynamics torque (weight + swinging leg) fed forward
+  catch_gain: 1.0                       # centre of pressure moved beyond the capture-point error, per metre
+  sole_margin: 0.01                     # m the centre of pressure stays away from the edge of the sole
 
 control:
   rate_hz: 100

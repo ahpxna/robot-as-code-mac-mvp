@@ -25,6 +25,7 @@ from .boxing import MoveExecutor, OpponentTracker
 from .config import TASKS_DIR, ConfigError, load_task, load_yaml
 from .hal import SimRobot
 from .humanoid import initial
+from .kicks import KickExecutor
 
 CONTROL_HZ = 100
 
@@ -35,8 +36,9 @@ class HitEvent:
     t: float
     attacker: str
     defender: str
-    target: str               # head / body / blocked
+    target: str               # head / body / leg (kicks only) / blocked
     force: float
+    weapon: str = "punch"     # punch / kick
 
 
 @dataclass
@@ -47,12 +49,16 @@ class _Impact:
     last: float
     peak: float = 0.0
     target: str = "blocked"
+    weapon: str = "punch"
 
 
 class Referee:
-    """Scores from simulator ground truth: glove contacts and who is on the canvas."""
+    """Scores from simulator ground truth: glove and kick contacts and who is on the canvas.
 
-    RANK = {"blocked": 0, "body": 1, "head": 2}
+    A kick is a foot or shin that hits the opponent while that ankle is raised to at least
+    `kick_height`; legs bumping into each other during footwork do not count."""
+
+    RANK = {"blocked": 0, "leg": 1, "body": 2, "head": 3}
 
     def __init__(self, model, data, arena: Arena):
         import mujoco
@@ -62,11 +68,13 @@ class Referee:
         rules = arena.match.get("rules", {})
         self.hit_force = float(rules.get("hit_force", 60.0))
         self.count_s = float(rules.get("count_s", 10.0))
-        self.points = {"head": 2, "body": 1, "knockdown": 5, **rules.get("points", {})}
+        self.points = {"head": 2, "body": 1, "leg": 1, "knockdown": 5, **rules.get("points", {})}
+        self.kick_height = float(rules.get("kick_height", 0.20))
         self.corners = [c.name for c in arena.corners]
         self.floor = model.geom("floor").id
         # geom id -> (corner, part)
         self.part: dict[int, tuple[str, str]] = {}
+        self._kickers: dict[int, tuple[str, str]] = {}      # foot and shin geoms -> (corner, side)
         for c in arena.corners:
             for g in range(model.ngeom):
                 name = model.geom(g).name
@@ -86,11 +94,14 @@ class Referee:
                 else:
                     part = "leg"
                 self.part[g] = (c.name, part)
+                if n.endswith(("_foot_geom", "_shank_geom")):
+                    self._kickers[g] = (c.name, n[0])
         self.base = {c.name: model.body(c.prefix + "base").id for c in arena.corners}
+        self.ankle = {(c.name, s): model.body(f"{c.prefix}{s}_foot").id for c in arena.corners for s in ("L", "R")}
         self.events: list[HitEvent] = []
         self.knockdowns: list[tuple[float, str]] = []
         self.knockout: tuple[float, str] | None = None
-        self._impacts: dict[int, _Impact] = {}
+        self._impacts: dict[int | tuple[str, str], _Impact] = {}   # per glove geom / per kicking leg
         self._down_since: dict[str, float | None] = {c: None for c in self.corners}
         self._up_since: dict[str, float | None] = {c: None for c in self.corners}
         self._force = np.zeros(6)
@@ -132,25 +143,31 @@ class Referee:
         for i in range(d.ncon):
             con = d.contact[i]
             a, b = self.part.get(con.geom1), self.part.get(con.geom2)
-            for glove_geom, mine, other in ((con.geom1, a, b), (con.geom2, b, a)):
-                if mine and mine[1] == "glove" and other and other[0] != mine[0]:
+            for geom, mine, other in ((con.geom1, a, b), (con.geom2, b, a)):
+                if mine and other and other[0] != mine[0]:
+                    leg = self._kickers.get(geom)
+                    kick = (leg is not None and float(d.xpos[self.ankle[leg]][2]) >= self.kick_height
+                            and not self.down(leg[0]))
+                    if not kick and mine[1] != "glove":
+                        continue
+                    limb, weapon = (leg, "kick") if kick else (geom, "punch")
                     self._mj.mj_contactForce(m, d, i, self._force)
-                    imp = self._impacts.get(glove_geom)
+                    imp = self._impacts.get(limb)
                     if imp is None or imp.defender != other[0]:
-                        imp = self._impacts[glove_geom] = _Impact(mine[0], other[0], now, now)
+                        imp = self._impacts[limb] = _Impact(mine[0], other[0], now, now, weapon=weapon)
                     imp.last = now
                     imp.peak = max(imp.peak, abs(float(self._force[0])))
-                    target = other[1] if other[1] in ("head", "body") else "blocked"
+                    target = other[1] if other[1] in (("head", "body", "leg") if kick else ("head", "body")) else "blocked"
                     if self.RANK[target] > self.RANK[imp.target]:
                         imp.target = target
             for geom, part, other in ((con.geom2, b, con.geom1), (con.geom1, a, con.geom2)):
                 if other == self.floor and part and part[1] != "foot":
                     grounded[part[0]] = True
         for g, imp in list(self._impacts.items()):
-            if now - imp.last > 0.08:                    # contact over: one punch, one event
+            if now - imp.last > 0.08:                    # contact over: one punch or kick, one event
                 if imp.peak >= self.hit_force or (imp.target == "blocked" and imp.peak >= 0.5 * self.hit_force):
                     self.events.append(HitEvent(round(imp.start, 3), imp.attacker, imp.defender, imp.target,
-                                                round(imp.peak, 1)))
+                                                round(imp.peak, 1), imp.weapon))
                 del self._impacts[g]
         for c in self.corners:
             low = float(d.xpos[self.base[c]][2]) < 0.40
@@ -173,7 +190,7 @@ class Referee:
     def score(self, until: float | None = None, since: float = 0.0) -> dict[str, float]:
         pts = {c: 0.0 for c in self.corners}
         for e in self.events:
-            if e.target in ("head", "body") and since <= e.t < (until if until is not None else math.inf):
+            if e.target != "blocked" and since <= e.t < (until if until is not None else math.inf):
                 pts[e.attacker] += self.points[e.target]
         for t, c in self.knockdowns:
             if since <= t < (until if until is not None else math.inf):
@@ -196,6 +213,8 @@ class ScriptedBoxer:
         self.balance = BalanceController(spec, CONTROL_HZ)
         self.balance.set_stance(*initial(spec))
         self.moves = MoveExecutor(spec, self.balance.body, lead=self.balance.lead)
+        self.kicks = KickExecutor(spec, self.balance)
+        self.kick_plan: tuple[str, float] | None = None      # kick to start once the weight is centred, give-up time
         self.tracker = OpponentTracker(spec, self.balance.body, opponent_colour)
         self.rng = np.random.default_rng(seed)
         self.log = log or (lambda msg: None)
@@ -228,12 +247,15 @@ class ScriptedBoxer:
             frame = self.robot.capture_rgbd("head_camera")
             est = self.tracker.update(frame, state, self.balance) if frame is not None else None
             self._watch(est, now)
+            if est is not None:
+                self.kicks.aim(est.body_odom)
         if now >= self.next_decision:
             self.next_decision = now + 0.1
             self._decide(now)
         if self.block_until and now >= self.block_until:
             self.moves.guard_name, self.block_until = "guard", 0.0
         upper = self.moves.update(now, state)
+        self.kicks.update(state)
         targets = self.balance.update(state, upper)
         st = self.balance.status
         if st is not None and st.fallen:
@@ -295,6 +317,8 @@ class ScriptedBoxer:
             return
         dist, bearing = self.distance, self.bearing
         self.search = 1.0 if bearing >= 0 else -1.0
+        if self._kick(est, now):
+            return
         want = style.get("range", 0.62)
         st = bal.status
         if bal.stepping or (st is not None and float(np.linalg.norm(st.capture_point - st.capture_ref)) > 0.05):
@@ -319,6 +343,31 @@ class ScriptedBoxer:
         elif self.rng.random() < 0.01:                    # now and then: change the angle
             bal.move(left=float(self.rng.choice([-0.08, 0.08])))
 
+    def _kick(self, est, now: float) -> bool:
+        """Maybe start one of the style's kicks: in its range, facing the opponent and well balanced.
+        True while a kick is wanted, so that no footwork gets in the way of standing still for it."""
+        bal = self.balance
+        if bal.stepping or now < self.cooldown_until or abs(self.bearing) > 0.25:
+            return False
+        if self.kick_plan is None:
+            for name, rate in self.style.get("kicks", {}).items():
+                if self.kicks.in_range(name, self.distance) and self.rng.random() < 0.1 * rate:
+                    self.kick_plan = (name, now + 0.8)
+                    break
+        if self.kick_plan is None:
+            return False
+        name, until = self.kick_plan
+        if now > until or not self.kicks.in_range(name, self.distance):
+            self.kick_plan = None
+            return False
+        if float(np.linalg.norm(bal.status.capture_point - bal.status.capture_ref)) > 0.03:
+            return True
+        if self.kicks.start(name, est.body_odom, now):
+            self.log(f"{self.name} {name}")
+            self.kick_plan, self.combo = None, []
+            self.cooldown_until = now + bal.t_shift + self.kicks.swing.duration + 0.4
+        return True
+
     def _throw(self, name: str, est, now: float) -> None:
         if (self.distance or est.distance) > self.style.get("range", 0.62) + 0.16:
             self.combo = []
@@ -341,6 +390,7 @@ class MatchResult:
     events: list[dict] = field(default_factory=list)
     knockdowns: list = field(default_factory=list)
     punches_thrown: dict[str, int] = field(default_factory=dict)
+    kicks_thrown: dict[str, int] = field(default_factory=dict)
     sim_time: float = 0.0
     wall_time: float = 0.0
 
@@ -351,8 +401,8 @@ class MatchResult:
                    for c in self.score}
         lines = [f"RESULT: {self.winner.upper() + ' wins by ' + self.method if self.winner else 'DRAW'}"]
         for c in self.score:
-            lines.append(f"  {c:5s} points {self.score[c]:5.1f}  thrown {self.punches_thrown.get(c, 0):3d}  "
-                         f"landed {landed[c]:3d}  blocked {blocked[c]:3d}")
+            lines.append(f"  {c:5s} points {self.score[c]:5.1f}  punches {self.punches_thrown.get(c, 0):3d}  "
+                         f"kicks {self.kicks_thrown.get(c, 0):3d}  landed {landed[c]:3d}  blocked {blocked[c]:3d}")
         for i, card in enumerate(self.cards, start=1):
             lines.append(f"  round {i}: " + "  ".join(f"{c} {v:.0f}" for c, v in card.items()))
         if self.knockdowns:
@@ -552,7 +602,8 @@ class Match:
             if aborted:
                 method += " (stopped)"
         thrown = {c: len(f.moves.thrown) for c, f in self.fighters.items()}
-        return MatchResult(winner, method, score, cards, [asdict(e) for e in ref.events], ref.knockdowns, thrown,
+        kicks = {c: len(f.kicks.thrown) for c, f in self.fighters.items()}
+        return MatchResult(winner, method, score, cards, [asdict(e) for e in ref.events], ref.knockdowns, thrown, kicks,
                            round(self.time, 2), round(time.perf_counter() - wall0, 1))
 
     def close(self) -> None:
@@ -570,7 +621,9 @@ def _bench_one(args) -> dict:
     m.close()
     return {"seed": seed, "winner": r.winner, "method": r.method, "score": r.score, "sim_time": r.sim_time,
             "knockdowns": len(r.knockdowns), "thrown": sum(r.punches_thrown.values()),
-            "landed": sum(1 for e in r.events if e["target"] != "blocked"),
+            "kicks": sum(r.kicks_thrown.values()),
+            "kicks_landed": sum(1 for e in r.events if e["weapon"] == "kick" and e["target"] != "blocked"),
+            "landed": sum(1 for e in r.events if e["weapon"] == "punch" and e["target"] != "blocked"),
             "blocked": sum(1 for e in r.events if e["target"] == "blocked")}
 
 
@@ -609,11 +662,13 @@ def main(argv=None) -> int:
         rows = bench(cfg, list(range(1, args.bench + 1)))
         for r in rows:
             print(f"seed {r['seed']:3d}: {(r['winner'] or 'draw'):5s} {r['method']:9s} {r['sim_time']:6.1f} s  "
-                  f"knockdowns {r['knockdowns']}  thrown {r['thrown']:3d}  landed {r['landed']:3d}  blocked {r['blocked']:3d}")
+                  f"knockdowns {r['knockdowns']}  punches {r['thrown']:3d} (landed {r['landed']})  "
+                  f"kicks {r['kicks']:2d} (landed {r['kicks_landed']})  blocked {r['blocked']:3d}")
         full = sum(1 for r in rows if r["method"] != "KO")
         print(f"{full}/{len(rows)} matches went the distance; knockdowns per match "
-              f"{np.mean([r['knockdowns'] for r in rows]):.2f}; punches thrown {np.mean([r['thrown'] for r in rows]):.1f}, "
-              f"landed {np.mean([r['landed'] for r in rows]):.1f} per match")
+              f"{np.mean([r['knockdowns'] for r in rows]):.2f}; per match: punches {np.mean([r['thrown'] for r in rows]):.1f} "
+              f"(landed {np.mean([r['landed'] for r in rows]):.1f}), kicks {np.mean([r['kicks'] for r in rows]):.1f} "
+              f"(landed {np.mean([r['kicks_landed'] for r in rows]):.1f})")
         if args.report:
             with open(args.report, "w", encoding="utf-8") as fh:
                 json.dump(rows, fh, indent=2)

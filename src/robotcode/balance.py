@@ -19,11 +19,15 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from .humanoid import (SIDES, hip_position, humanoid_joint_names, joint_type, leg_fk, leg_geometry, leg_ik, posture, rot_x, rot_y, rot_z, stance,
                        stance_joints, yaw_of)
+
+if TYPE_CHECKING:
+    from .kicks import KickSwing
 
 GRAVITY = 9.81
 
@@ -87,6 +91,40 @@ class HumanoidBody:
             bias -= jacp.T @ (force * up)
         return {name: float(bias[m.joint(name).dofadr[0]]) for name in q}
 
+    def one_legged_torques(self, q: dict[str, float], qd: dict[str, float], qdd: dict[str, float], up: np.ndarray,
+                           side: str, place) -> dict[str, float]:
+        """Joint torques for standing on foot `side` while other joints move with speeds qd and
+        accelerations qdd (inverse dynamics). The COM stays put, so the pelvis recoils from the
+        moving limbs; what they need in angular momentum has to come from the floor. `place(shift)`
+        gets the resulting shift of the centre of pressure (pelvis frame, m) and returns where the
+        floor will really push (foot frame), e.g. limited to the sole."""
+        m, d, mj = self.model, self.data, self._mj
+        self.update(q)
+        d.qvel[:] = 0.0
+        d.qacc[:] = 0.0
+        for j in qd:
+            dof = m.joint(j).dofadr[0]
+            d.qvel[dof], d.qacc[dof] = qd[j], qdd[j]
+        mj.mj_comVel(m, d)
+        recoil = np.zeros(3)                                 # acceleration of the pelvis
+        for _ in range(2):
+            m.opt.gravity[:] = -GRAVITY * up - recoil
+            mj.mj_rnePostConstraint(m, d)
+            moment, force = d.cfrc_int[self._base][:3].copy(), d.cfrc_int[self._base][3:].copy()
+            recoil -= (force - (force @ up) * up) / self.mass
+        bias = np.zeros(m.nv)
+        mj.mj_rne(m, d, 1, bias)
+        push = float(force @ up)
+        shift = np.cross(up, moment) / max(50.0, push)
+        foot = m.body(f"{side}_foot").id
+        at = d.xpos[foot] + d.xmat[foot].reshape(3, 3) @ place(shift)
+        jacp, jacr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+        mj.mj_jac(m, d, jacp, jacr, at, foot)
+        bias -= jacp.T @ (push * up) + jacr.T @ ((moment @ up) * up)
+        d.qvel[:] = 0.0
+        d.qacc[:] = 0.0
+        return {name: float(bias[m.joint(name).dofadr[0]]) for name in q}
+
 
 @dataclass
 class Step:
@@ -96,6 +134,7 @@ class Step:
     land_at: float = 0.0
     start: np.ndarray | None = None
     planned_at: float = 0.0
+    kick: "KickSwing | None" = None       # the foot strikes on its way (robotcode.kicks)
 
 
 @dataclass
@@ -147,6 +186,7 @@ class BalanceController:
         self.feedforward = g.get("com_feedforward", 1.0)  # pelvis shift per metre of COM shift wanted
         self.ff_gain = g.get("torque_feedforward", 1.0)   # share of the holding torque fed forward
         self.kp = {j: spec["base"]["joints"][joint_type(j)]["kp"] for j in humanoid_joint_names(spec)}
+        self.kd = {j: spec["base"]["joints"][joint_type(j)]["damping"] for j in humanoid_joint_names(spec)}
         gait = spec.get("gait", {})
         self.t_shift = gait.get("shift_s", 0.4)            # centre of pressure moves to the stance foot
         self.t_swing = gait.get("swing_s", 0.4)
@@ -154,6 +194,11 @@ class BalanceController:
         self.inset = gait.get("com_inset", 0.02)           # pressure point inside the stance foot, towards the swing foot
         self.lift_tolerance = gait.get("lift_tolerance", 0.04)   # m of capture-point error allowed at lift-off
         self.max_wait = gait.get("max_wait_s", 2.0)
+        kick = spec.get("kick_stance", {})                 # the one-legged stand of a kick
+        self.kick_inset = kick.get("com_inset", 0.01)
+        self.kick_ff = kick.get("torque_feedforward", 1.0)
+        self.kick_catch = kick.get("catch_gain", 1.0)      # centre of pressure beyond the capture-point error
+        self.kick_margin = kick.get("sole_margin", 0.01)   # m kept from the edge of the sole
         geo = leg_geometry(spec)
         foot = spec["base"]["legs"]["foot"]
         self.ankle_height = geo["ankle_height"]
@@ -175,6 +220,7 @@ class BalanceController:
         self._trim = np.zeros(2)
         self._sag = np.zeros(2)                           # integral of the pelvis attitude error (pitch, roll)
         self._imu_bias = np.zeros(2)                      # learned IMU attitude error (pitch, roll), rad
+        self._kick_com = np.zeros(3)                      # COM relative to the pelvis when the kicking foot left the floor
         self.status: BalanceStatus | None = None
 
     # ---- commands ----------------------------------------------------------------
@@ -243,6 +289,26 @@ class BalanceController:
             self.steps.append(Step(s, goals[s], planned_at=self.clock))
         self._replan()
 
+    def kick(self, swing: "KickSwing") -> None:
+        """Queue a kick: a step on the spot whose foot follows `swing` while it is in the air."""
+        # Land where the stance wants the foot, measured from the one that stays.
+        other = "R" if swing.side == "L" else "L"
+        a, b = self._shape[other], self._shape[swing.side]
+        turn = self.feet[other][2] - a[2]
+        spot = self.feet[other][:2] + rot_z(turn)[:2, :2] @ (b[:2] - a[:2])
+        self.steps.append(Step(swing.side, np.array([*spot, _wrap(b[2] + turn)]), planned_at=self.clock, kick=swing))
+        self._replan()
+
+    @property
+    def weight_centred(self) -> bool:
+        """No step under way and the weight shift after the last one is over."""
+        return not self.steps and (not self._plan or self.clock >= self._plan[-1].t1)
+
+    @property
+    def kicking(self) -> bool:
+        """The kicking foot is off the floor."""
+        return bool(self.steps and self.steps[0].kick is not None and self.steps[0].start is not None)
+
     def stop_stepping(self) -> None:
         """Drop the steps that have not started; a foot in the air still lands."""
         self.steps = [st for st in self.steps if st.lift_at <= self.clock]
@@ -264,16 +330,16 @@ class BalanceController:
         for st in self.steps:
             if st.lift_at and st.lift_at <= self.clock:     # already in the air: keep its timing
                 other = "R" if st.side == "L" else "L"
-                q = self._stance_point(other, st.side, feet)
+                q = self._stance_point(other, st, feet)
                 plan.append(Segment(t, st.land_at, q, q))
                 p, t = q, st.land_at
                 feet[st.side] = st.goal.copy()
                 continue
             other = "R" if st.side == "L" else "L"
-            q = self._stance_point(other, st.side, feet)
+            q = self._stance_point(other, st, feet)
             plan.append(Segment(t, t + self.t_shift, p, q))
             st.lift_at = t + self.t_shift
-            st.land_at = st.lift_at + self.t_swing
+            st.land_at = st.lift_at + (st.kick.duration if st.kick else self.t_swing)
             plan.append(Segment(st.lift_at, st.land_at, q, q))
             feet[st.side] = st.goal.copy()
             p, t = q, st.land_at
@@ -281,10 +347,14 @@ class BalanceController:
         plan.append(Segment(t, t + self.t_shift, p, end))
         self._plan = plan
 
-    def _stance_point(self, stance_side: str, swing_side: str, feet: dict) -> np.ndarray:
+    def _stance_point(self, stance_side: str, step: Step, feet: dict) -> np.ndarray:
         c = self.sole_centre(stance_side, feet)
-        towards = self.sole_centre(swing_side, feet) - c
-        return c + self.inset * towards / max(1e-6, float(np.linalg.norm(towards)))
+        towards = self.sole_centre(step.side, feet) - c
+        inset = self.kick_inset if step.kick else self.inset
+        point = c + inset * towards / max(1e-6, float(np.linalg.norm(towards)))
+        if step.kick:                                   # lean into the kick; its recoil pushes back
+            point = point + step.kick.cfg.get("drive", 0.0) * rot_z(self.heading(feet))[:2, 0]
+        return point
 
     def _pressure_ref(self, t: float) -> np.ndarray:
         for seg in self._plan:
@@ -308,8 +378,8 @@ class BalanceController:
             xi_end = seg.a + v / omega + (xi_end - seg.b - v / omega) * math.exp(-omega * (seg.t1 - seg.t0))
         return self._pressure_ref(t)
 
-    def _feet_flat(self, tilt: np.ndarray, fk: dict, limit: float = math.radians(2.0)) -> bool:
-        return all(max(abs(a) for a in _foot_tilt(tilt, fk[s][1])) < limit for s in SIDES)
+    def _feet_flat(self, tilt: np.ndarray, fk: dict, sides, limit: float = math.radians(2.0)) -> bool:
+        return all(max(abs(a) for a in _foot_tilt(tilt, fk[s][1])) < limit for s in sides)
 
     # ---- control tick --------------------------------------------------------------
     def update(self, state, upper: dict[str, float] | None = None) -> dict[str, float]:
@@ -318,8 +388,13 @@ class BalanceController:
         world = quat_to_mat(state.orientation)
         self.body.update(q)
         load = {s: state.touch.get(f"{s}_heel_force", 0.0) + state.touch.get(f"{s}_toe_force", 0.0) for s in SIDES}
+        kick = self.steps[0].kick if self.kicking else None
+        if kick is not None and not kick.lowering:
+            load[kick.side] = 0.0                       # what this sole feels is the opponent, not the floor
         support = [s for s in SIDES if load[s] > self.contact_force]
         weights = np.array([load[s] + 5.0 for s in SIDES])
+        if kick is not None:
+            weights[SIDES.index(kick.side)] = 0.0       # the raised foot says nothing about where the robot stands
         weights /= weights.sum()
         fk = {s: leg_fk(self.spec, s, q) for s in SIDES}
 
@@ -386,6 +461,8 @@ class BalanceController:
             else:
                 self.steps = []                         # give up on this move, just stand
                 self._replan(recover=True)
+        if kick is not None:                            # contact or an abort may have shortened the kick
+            self._retime(self.clock + kick.remaining(self.clock))
         if self.steps and self.steps[0].start is not None and load[self.steps[0].side] > self.contact_force:
             st = self.steps[0]                          # touched down early: the step is over
             if (self.clock - st.lift_at) > 0.5 * (st.land_at - st.lift_at):
@@ -409,11 +486,17 @@ class BalanceController:
             st = self.steps[0]
             if st.start is None:
                 st.start = self.feet[st.side].copy()
-            a = min(1.0, (self.clock - st.lift_at) / max(1e-9, st.land_at - st.lift_at))
-            b = min(1.0, max(0.0, (a - 0.15) / 0.7))          # lift first, travel, then set down
-            s_ = b * b * (3 - 2 * b)
-            feet[st.side] = st.start + s_ * np.array([*(st.goal[:2] - st.start[:2]), _wrap(st.goal[2] - st.start[2])])
-            lift[st.side] = self.lift * math.sin(math.pi * a)
+                if st.kick is not None:
+                    st.kick.lift_off(self.clock, *(np.array([*xy, self.ankle_height]) for xy in (st.start[:2], st.goal[:2])),
+                                     hip=pelvis + r_sp @ hip_position(self.spec, st.side))
+                    self._kick_com = r_sp @ com_p
+            if st.kick is None:
+                a = min(1.0, (self.clock - st.lift_at) / max(1e-9, st.land_at - st.lift_at))
+                b = min(1.0, max(0.0, (a - 0.15) / 0.7))      # lift first, travel, then set down
+                s_ = b * b * (3 - 2 * b)
+                feet[st.side] = st.start + s_ * np.array([*(st.goal[:2] - st.start[:2]), _wrap(st.goal[2] - st.start[2])])
+                lift[st.side] = self.lift * math.sin(math.pi * a)
+        kick = self.steps[0].kick if self.kicking else None
 
         # Ankle strategy: put the pelvis where the planned COM wants it, push it against the
         # capture-point error and slowly trim what the mass model gets wrong.
@@ -421,7 +504,8 @@ class BalanceController:
         nominal = np.mean([f[:2] for f in feet.values()], axis=0)
         # The integrators only learn static offsets: they are frozen while the robot is visibly off
         # balance or a foot is rolling on an edge, where the kinematic estimates are not valid.
-        settled = float(np.linalg.norm(xi - xi_ref)) < 0.04 and self._feet_flat(tilt, fk)
+        standing = [s for s in SIDES if kick is None or s != kick.side]
+        settled = float(np.linalg.norm(xi - xi_ref)) < 0.04 and self._feet_flat(tilt, fk, standing)
         if settled:
             self._trim = np.clip(self._trim + self.dt * self.k_trim * (self._com_ref - c), -self.max_trim, self.max_trim)
         shift = (nominal + self.feedforward * (self._com_ref - centre) + self._trim
@@ -430,25 +514,34 @@ class BalanceController:
 
         # Joint sag: the pelvis attitude reached through the loaded legs (feet flat) versus the one
         # commanded; integrate the difference into the command so the legs hold the pelvis level.
+        pose = kick.advance(self.clock) if kick is not None else None
+        lean = self.lean
+        if pose is not None:
+            lean = lean + np.array([pose.lean, 0.0])
+            pelvis_cmd[2] += pose.rise
         if support and settled:
-            self._sag = np.clip(self._sag + self.dt * self.k_sag * (self.lean - reached), -0.06, 0.06)
-        lean = self.lean + self._sag
+            self._sag = np.clip(self._sag + self.dt * self.k_sag * (lean - reached), -0.06, 0.06)
+        lean = lean + self._sag
         r_cmd = rot_z(self.heading(feet)) @ rot_y(lean[0]) @ rot_x(lean[1])
-
-        # Keep both legs inside their reach: pull the pelvis back towards the nominal if needed.
-        for _ in range(8):
-            if all(np.linalg.norm(r_cmd.T @ (np.array([f[0], f[1], self.ankle_height + lift[sd]]) - pelvis_cmd)
-                                  - hip_position(self.spec, sd)) <= self.max_leg for sd, f in feet.items()):
-                break
-            pelvis_cmd[:2] = nominal + 0.8 * (pelvis_cmd[:2] - nominal)
 
         targets = dict(self.upper)
         if upper:
             targets.update(upper)
+        if pose is not None:
+            pelvis_cmd[:2] = self._counterweight(pelvis_cmd, r_cmd, kick, pose, feet, targets)
+
+        # Keep both legs inside their reach: pull the pelvis back towards the nominal if needed.
+        for _ in range(8):
+            if all(np.linalg.norm(r_cmd.T @ (np.array([f[0], f[1], self.ankle_height + lift[sd]]) - pelvis_cmd)
+                                  - hip_position(self.spec, sd)) <= self.max_leg
+                   for sd, f in feet.items() if sd in standing):
+                break
+            pelvis_cmd[:2] = nominal + 0.8 * (pelvis_cmd[:2] - nominal)
+
         # A foot that rolls onto its heel, toe or edge (the whole robot tipping) is pushed back flat:
         # its measured tilt in the world is fed back into its orientation target. A flat foot (the
         # body swaying about the ankle) gets no correction, so the ankle stiffness stays intact.
-        for side in SIDES:
+        for side in standing:
             x, y, foot_yaw = feet[side]
             ankle = np.array([x, y, self.ankle_height + lift[side]]) - pelvis_cmd
             pitch_f, roll_f = _foot_tilt(tilt, fk[side][1])
@@ -458,6 +551,8 @@ class BalanceController:
             foot = rot_z(foot_yaw) @ rot_y(fix[0]) @ rot_x(fix[1])
             joints, _ = leg_ik(self.spec, side, r_cmd.T @ ankle, r_cmd.T @ foot)
             targets.update(joints)
+        if pose is not None:
+            targets.update(self._kick_joints(pelvis_cmd, r_cmd, kick, pose, feet))
 
         # Feed-forward: servos are springs, so under load they sag by torque / kp. Offset each
         # target by the torque that holding the body needs (gravity + the floor under the feet,
@@ -472,10 +567,61 @@ class BalanceController:
             share[self.steps[0].side] = 0.0
             share["R" if self.steps[0].side == "L" else "L"] = 1.0
         forces = {s: self.body.mass * GRAVITY * share[s] for s in SIDES}
-        torque = self.body.holding_torques(targets, tilt.T @ np.array([0.0, 0.0, 1.0]), forces)
+        up = tilt.T @ np.array([0.0, 0.0, 1.0])
+        if kick is None:
+            gain, torque = self.ff_gain, self.body.holding_torques(targets, up, forces)
+        else:
+            # One foot carries everything for a second or more while a heavy leg swings: load and
+            # reaction are known, so feed all of it forward, with the floor pushing where it has to
+            # in order to catch the capture point.
+            h = self.dt
+            before, here, after = (self._kick_joints(pelvis_cmd, r_cmd, kick, kick.at(self.clock + k * h), feet)
+                                   for k in (-1, 0, 1))
+            qd = {j: (after[j] - before[j]) / (2 * h) for j in here}
+            qdd = {j: (after[j] - 2 * here[j] + before[j]) / (h * h) for j in here}
+            gain = self.kick_ff
+            torque = self.body.one_legged_torques(
+                targets, qd, qdd, up, standing[0], lambda shift: self._catch_point(standing[0], xi, xi_ref, r_sp @ shift))
+            for j in qd:
+                torque[j] += self.kd[j] * qd[j]
         for j, tau in torque.items():
-            targets[j] += self.ff_gain * tau / self.kp[j]
+            targets[j] += gain * tau / self.kp[j]
         return targets
+
+    # ---- kicks (one leg in the air, see robotcode.kicks) ------------------------------
+    def _retime(self, land_at: float) -> None:
+        """The kicking foot comes down at another time than planned."""
+        if abs(land_at - self.steps[0].land_at) > 1.5 * self.dt:
+            self.steps[0].land_at = land_at
+            self._replan()
+
+    def _kick_joints(self, pelvis: np.ndarray, r_cmd: np.ndarray, kick: "KickSwing", pose, feet: dict) -> dict[str, float]:
+        return kick.joints(self.spec, pose, r_cmd.T @ (pose.ankle - pelvis), r_cmd.T @ rot_z(self.steps[0].goal[2]))
+
+    def _catch_point(self, side: str, xi: np.ndarray, xi_ref: np.ndarray, shift: np.ndarray) -> np.ndarray:
+        """Centre of pressure (foot frame) that drives the capture point back to its reference,
+        p = p_ref + (1 + k) (xi - xi_ref), plus the `shift` that the moving leg asks for; kept
+        inside the sole."""
+        x, y, yaw = self.feet[side]
+        p = self._pressure_ref(self.clock) + (1.0 + self.kick_catch) * (xi - xi_ref) + shift[:2] - np.array([x, y])
+        p = rot_z(yaw)[:2, :2].T @ p
+        room = self.foot_half - self.kick_margin
+        p = np.clip(p, self.sole[:2] - room, self.sole[:2] + room)
+        return np.array([p[0], p[1], -self.ankle_height])
+
+    def _counterweight(self, pelvis: np.ndarray, r_cmd: np.ndarray, kick: "KickSwing", pose, feet: dict,
+                       upper: dict[str, float]) -> np.ndarray:
+        """Pelvis position that keeps the COM over the stance foot while a heavy leg is held out:
+        shifted against the way the COM moved inside the body since the foot left the floor."""
+        other = "R" if kick.side == "L" else "L"
+        x, y, yaw = feet[other]
+        wanted, p = pelvis[:2].copy(), pelvis.copy()
+        for _ in range(3):
+            q = {**upper, **self._kick_joints(p, r_cmd, kick, pose, feet)}
+            q.update(leg_ik(self.spec, other, r_cmd.T @ (np.array([x, y, self.ankle_height]) - p), r_cmd.T @ rot_z(yaw))[0])
+            self.body.update(q)
+            p[:2] = wanted - (r_cmd @ self.body.com() - self._kick_com)[:2]
+        return p[:2]
 
 
 def _foot_tilt(tilt: np.ndarray, foot_rot: np.ndarray) -> tuple[float, float]:

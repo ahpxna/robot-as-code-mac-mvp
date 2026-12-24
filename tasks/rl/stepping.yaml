@@ -1,0 +1,52 @@
+# Learned stepping (push recovery + footwork): robotcode.mjx.stepping_env, design in docs/DYNAMIC_SKILLS.md.
+# Weights and ranges are starting points chosen by hand; nothing here has been trained yet.
+robot: humanoid_boxer
+stance: orthodox
+posture: guard
+
+sim:
+  dt: 0.004                 # s, physics
+  substeps: 5               # policy at 50 Hz; onboard each action is held for two 100 Hz ticks
+  iterations: 4             # Newton solver / line search, kept low for the GPU
+  ls_iterations: 8
+
+action:                     # target = stance pose + scale * action, legs and waist (13 joints)
+  scale_deg: {hip_yaw: 20, hip_roll: 20, hip_pitch: 40, knee: 45, ankle_pitch: 25, ankle_roll: 12, waist_yaw: 20}
+
+command:                    # what the tactics layer asks for; sampled per episode
+  forward: [-0.4, 0.4]      # m/s
+  left: [-0.3, 0.3]         # m/s
+  turn: [-1.0, 1.0]         # rad/s
+  stand_share: 0.4          # episodes with a zero command: pure push recovery
+
+push:                       # force on the torso, random horizontal direction
+  every: 3.0                # s
+  duration: 0.1             # s
+  impulse: [0, 45]          # N s (standing controller: 16-20)
+
+episode: {seconds: 10, min_pelvis_height: 0.45, max_tilt_deg: 50}
+
+gait: {air_time: 0.25}      # s; steps shorter than this earn nothing
+
+rewards:                    # each term is multiplied by its weight and by the control period
+  track_velocity: 2.0       # exp(-|v_cmd - v|^2 / 0.05), heading frame
+  track_turn: 1.0           # exp(-(w_cmd - w)^2 / 0.25)
+  capture_point: -4.0       # m between the capture point and the middle of the feet
+  upright: -5.0             # squared horizontal part of gravity in the pelvis frame
+  height: -20.0             # (m below / above the stance height)^2
+  air_time: 1.0             # s of flight beyond gait.air_time at each touch-down, only when a step is needed
+  foot_slip: -0.5           # m/s of loaded feet
+  pose: -0.3                # squared joint distance to the stance (rad^2)
+  torque: -2.0e-5           # N^2 m^2
+  action_rate: -0.02
+  fall: -100.0              # once, at termination (not multiplied by the control period)
+
+randomise:                  # per episode, uniform
+  friction: [0.6, 1.4]      # sole on canvas; nominal 1.2
+  mass: [0.9, 1.1]          # factor per body
+  servo_kp: [0.85, 1.15]    # factor per joint
+  joint_damping: [0.7, 1.3]
+  latency_substeps: [0, 4]  # 0-16 ms between action and motor
+  gyro_bias: 0.03           # rad/s
+  tilt_bias_deg: 1.0
+noise: {joint_pos: 0.01, joint_vel: 0.5, gyro: 0.05, gravity: 0.02}
