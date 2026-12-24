@@ -567,12 +567,13 @@ class Match:
                 mid = 0.5 * (self.data.body("red_base").xpos + self.data.body("blue_base").xpos) \
                     if "red" in self.fighters and "blue" in self.fighters else np.zeros(3)
                 self.viewer.cam.lookat[:2] = mid[:2]
-                score = self.referee.score()
-                rnd = min(self.rounds, int(self.time // self.round_s) + 1)
-                left = self.round_s - (self.time % self.round_s)
-                text = "  ".join(f"{c.upper()} {v:.0f}" for c, v in score.items())
-                self.viewer.set_texts([(None, self._mj.mjtGridPos.mjGRID_TOPLEFT,
-                                        f"ROUND {rnd}/{self.rounds}   {left:4.1f} s", text)])
+            score = self.referee.score()
+            rnd = min(self.rounds, int(self.time // self.round_s) + 1)
+            left = self.round_s - (self.time % self.round_s)
+            text = "  ".join(f"{c.upper()} {v:.0f}" for c, v in score.items())
+            # Outside the lock: set_texts waits for the render thread, which needs the lock to draw.
+            self.viewer.set_texts([(None, self._mj.mjtGridPos.mjGRID_TOPLEFT,
+                                    f"ROUND {rnd}/{self.rounds}   {left:4.1f} s", text)])
             self.viewer.sync()
             self._last_sync = now
         if self.realtime:
