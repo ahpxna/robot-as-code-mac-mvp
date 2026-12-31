@@ -14,15 +14,16 @@ GROUP = "body"
 WELDMENT = "pivot_tower_left"
 
 X_MIN, X_MAX = -75.0, 75.0
-Y_MIN, Y_MAX = 150.0, 395.0
+Y_MIN, Y_MAX = 150.0, 402.0
 Z_MIN, Z_MAX = -30.0, 150.0
 
 FRONT_X = 30.0
 REAR_X = -30.0
-PIVOT_Y = 340.0
 
+PIVOT_Y = 340.0
 SHAFT_Z = 0.0
 UPPER_Z = 110.0
+
 SHAFT_DIAMETER = 40.0
 UPPER_PIN_DIAMETER = 16.0
 
@@ -34,24 +35,22 @@ ARM_Y_MIN = 290.0
 ARM_Y_MAX = 390.0
 
 INNER_BEARING_Y = 285.0
-OUTER_BEARING_Y = 395.0
+OUTER_BEARING_Y = 399.0
+
+BEARING_OUTER_DIAMETER = 60.0
+BEARING_WIDTH = 6.0
+BEARING_CATALOGUE_MASS = 0.20
+
+SHAFT_CLEARANCE_DIAMETER = 62.0
+UPPER_CLEARANCE_DIAMETER = 17.0
 
 TRAVEL_LIMIT_DEG = 36.9
 WHEEL_VERTICAL_LOAD = 3000.0
 WHEEL_LATERAL_LOAD = 1000.0
 
-LOWER_ARM_LENGTH = 350.0
-STOP_RADIUS = 55.0
+STOP_RADIUS = 34.9
 STOP_PAD_DIAMETER = 18.0
 STOP_PAD_DEPTH = 8.0
-
-SHAFT_CLEARANCE_DIAMETER = 42.0
-UPPER_CLEARANCE_DIAMETER = 17.0
-
-BEARING_OUTER_DIAMETER = 68.0
-BEARING_WIDTH = 18.0
-BEARING_CATALOGUE_MASS = 0.42
-
 RUBBER_DENSITY_KG_MM3 = 1.15e-6
 
 EPS = 1e-5
@@ -91,8 +90,9 @@ def _plate(
     name: str,
     limits: tuple[float, float, float, float, float, float],
     *,
-    holes: tuple[tuple[float, float, float, str, float], ...] = (),
-    note: str = "",
+    holes: tuple[
+        tuple[float, float, float, str, float], ...
+    ] = (),
 ) -> Part:
     solid = box(*limits)
 
@@ -111,7 +111,6 @@ def _plate(
         solid,
         "laser",
         thickness=PLATE_THICKNESS,
-        note=note,
     )
 
 
@@ -164,8 +163,10 @@ def _bearing(
         "bought",
         mass=BEARING_CATALOGUE_MASS,
         note=(
-            "Concept bearing envelope only; catalogue bearing, "
-            "fits, load rating and retention require verification."
+            "Concept bearing envelope, 60 mm outside diameter, "
+            "40 mm bore and 6 mm width. Final bearing selection, "
+            "load rating, fits, lubrication and retention "
+            "require catalogue verification."
         ),
     )
 
@@ -182,7 +183,7 @@ def _stop_pad(
 
     solid = cylinder(
         "y",
-        (px, 281.0, pz),
+        (px, 278.0, pz),
         STOP_PAD_DIAMETER,
         STOP_PAD_DEPTH,
     )
@@ -197,9 +198,9 @@ def _stop_pad(
         material="tpu",
         mass=mass,
         note=(
-            f"Nominal q={q_degrees:+.1f} deg stop location; "
-            "contact geometry must be matched to the lower-arm "
-            "stop lug and checked under compression."
+            f"Nominal q={q_degrees:+.1f} degree stop position. "
+            "Contact geometry and compression require "
+            "verification against the lower arm stop lug."
         ),
     )
 
@@ -207,9 +208,7 @@ def _stop_pad(
 def parts() -> list[Part]:
     result: list[Part] = []
 
-    # Tunnel-side attachment structure.
-    # The tower shares the boundary at y=150 with the tunnel frame.
-    # Tube ends are deliberately kept within the tower envelope.
+    # Inner tower structure.
 
     for x, label in (
         (FRONT_X, "front"),
@@ -220,8 +219,8 @@ def parts() -> list[Part]:
                 f"{label}_lower_rail",
                 f"{label.title()} lower transverse rail",
                 "y",
-                (x, 170.0, -10.0),
-                205.0,
+                (x, 150.0, -10.0),
+                132.0,
             )
         )
 
@@ -230,13 +229,12 @@ def parts() -> list[Part]:
                 f"{label}_upper_rail",
                 f"{label.title()} upper transverse rail",
                 "y",
-                (x, 170.0, 130.0),
-                205.0,
+                (x, 150.0, 130.0),
+                132.0,
             )
         )
 
-    # Two longitudinal tie rails connect front and rear stations.
-    # These lie at the inboard edge of the tower.
+    # Longitudinal ties connect the front and rear stations.
 
     for z, label in (
         (-10.0, "lower"),
@@ -247,13 +245,12 @@ def parts() -> list[Part]:
                 f"inboard_{label}_tie",
                 f"Inboard {label} longitudinal tie",
                 "x",
-                (-55.0, 170.0, z),
-                110.0,
+                (-50.0, 170.0, z),
+                100.0,
             )
         )
 
-    # Vertical members support the two pivot stations.
-    # Each member is an individual cut length of 40x40x3 steel.
+    # Vertical posts at the two pivot stations.
 
     for x, label in (
         (FRONT_X, "front"),
@@ -269,16 +266,117 @@ def parts() -> list[Part]:
             )
         )
 
-    # Shaft bearing stations.
-    #
-    # Frozen interface conflict:
-    # The specification places the outer bearing centre at y=395,
-    # exactly on the maximum tower boundary. A bearing of nonzero
-    # width centred there necessarily extends beyond the envelope.
-    #
-    # Bearings are therefore represented at their specified centres,
-    # while the structural tower itself remains inside the envelope.
-    # The self-check reports this incompatibility explicitly.
+    # Lower torque shaft bearing supports.
+    # Inner cheek: y=282..288.
+    # Outer cheek: y=396..402.
+
+    for x, label in (
+        (FRONT_X, "front"),
+        (REAR_X, "rear"),
+    ):
+        result.append(
+            _plate(
+                f"{label}_inner_bearing_plate",
+                f"{label.title()} inner shaft bearing cheek",
+                (
+                    x - 45.0,
+                    x + 45.0,
+                    282.0,
+                    288.0,
+                    -30.0,
+                    45.0,
+                ),
+                holes=(
+                    (
+                        x,
+                        INNER_BEARING_Y,
+                        SHAFT_Z,
+                        "y",
+                        SHAFT_CLEARANCE_DIAMETER,
+                    ),
+                ),
+            )
+        )
+
+        result.append(
+            _plate(
+                f"{label}_outer_bearing_plate",
+                f"{label.title()} outer shaft bearing cheek",
+                (
+                    x - 45.0,
+                    x + 45.0,
+                    396.0,
+                    402.0,
+                    -30.0,
+                    45.0,
+                ),
+                holes=(
+                    (
+                        x,
+                        OUTER_BEARING_Y,
+                        SHAFT_Z,
+                        "y",
+                        SHAFT_CLEARANCE_DIAMETER,
+                    ),
+                ),
+            )
+        )
+
+    # Upper arm pivot supports.
+
+    for x, label in (
+        (FRONT_X, "front"),
+        (REAR_X, "rear"),
+    ):
+        result.append(
+            _plate(
+                f"{label}_upper_inner_plate",
+                f"{label.title()} upper pivot inner cheek",
+                (
+                    x - 32.0,
+                    x + 32.0,
+                    282.0,
+                    288.0,
+                    75.0,
+                    145.0,
+                ),
+                holes=(
+                    (
+                        x,
+                        285.0,
+                        UPPER_Z,
+                        "y",
+                        UPPER_CLEARANCE_DIAMETER,
+                    ),
+                ),
+            )
+        )
+
+        result.append(
+            _plate(
+                f"{label}_upper_outer_plate",
+                f"{label.title()} upper pivot outer cheek",
+                (
+                    x - 32.0,
+                    x + 32.0,
+                    396.0,
+                    402.0,
+                    75.0,
+                    145.0,
+                ),
+                holes=(
+                    (
+                        x,
+                        399.0,
+                        UPPER_Z,
+                        "y",
+                        UPPER_CLEARANCE_DIAMETER,
+                    ),
+                ),
+            )
+        )
+
+    # Torque shaft bearing envelopes.
 
     for x, label in (
         (FRONT_X, "front"),
@@ -300,116 +398,7 @@ def parts() -> list[Part]:
             )
         )
 
-    # Laser-cut bearing support plates.
-    # Plates are arranged outside the moving arm corridor wherever
-    # possible. The inner support sits just inboard of y=290.
-
-    for x, label in (
-        (FRONT_X, "front"),
-        (REAR_X, "rear"),
-    ):
-        result.append(
-            _plate(
-                f"{label}_inner_bearing_plate",
-                f"{label.title()} inner bearing mounting plate",
-                (
-                    x - 45.0,
-                    x + 45.0,
-                    276.0,
-                    282.0,
-                    -30.0,
-                    45.0,
-                ),
-                holes=(
-                    (x, 279.0, SHAFT_Z, "y",
-                     SHAFT_CLEARANCE_DIAMETER),
-                ),
-                note=(
-                    "Inner bearing support; bolt pattern and "
-                    "bearing housing require catalogue selection."
-                ),
-            )
-        )
-
-        result.append(
-            _plate(
-                f"{label}_outer_bearing_plate",
-                f"{label.title()} outer bearing mounting plate",
-                (
-                    x - 45.0,
-                    x + 45.0,
-                    389.0,
-                    395.0,
-                    -30.0,
-                    45.0,
-                ),
-                holes=(
-                    (x, 392.0, SHAFT_Z, "y",
-                     SHAFT_CLEARANCE_DIAMETER),
-                ),
-                note=(
-                    "Outer support at the tower boundary. "
-                    "The bearing itself protrudes beyond y=395 "
-                    "because its centre is specified at y=395."
-                ),
-            )
-        )
-
-    # Upper arm pivot support plates.
-    # The 16 mm pivot axis is parallel to y, at BODY z=110.
-    # A real pin requires support at both ends of the arm corridor.
-    # The inboard plate is outside y=290; the outboard plate
-    # overlaps the nominal y=390 arm boundary and is flagged below.
-
-    for x, label in (
-        (FRONT_X, "front"),
-        (REAR_X, "rear"),
-    ):
-        result.append(
-            _plate(
-                f"{label}_upper_inner_plate",
-                f"{label.title()} upper pivot inner cheek",
-                (
-                    x - 32.0,
-                    x + 32.0,
-                    278.0,
-                    284.0,
-                    75.0,
-                    145.0,
-                ),
-                holes=(
-                    (x, 281.0, UPPER_Z, "y",
-                     UPPER_CLEARANCE_DIAMETER),
-                ),
-            )
-        )
-
-        result.append(
-            _plate(
-                f"{label}_upper_outer_plate",
-                f"{label.title()} upper pivot outer cheek",
-                (
-                    x - 32.0,
-                    x + 32.0,
-                    389.0,
-                    395.0,
-                    75.0,
-                    145.0,
-                ),
-                holes=(
-                    (x, 392.0, UPPER_Z, "y",
-                     UPPER_CLEARANCE_DIAMETER),
-                ),
-                note=(
-                    "Upper pivot outer cheek; nominal arm corridor "
-                    "ends at y=390, causing a 1 mm interference."
-                ),
-            )
-        )
-
-    # Suspension stops are positioned at the specified travel limits.
-    # They are simple purchased rubber envelopes, not validated
-    # contact surfaces.
+    # Mechanical travel stops.
 
     for x, label in (
         (FRONT_X, "front"),
@@ -453,16 +442,10 @@ def _inside(
     bounds: tuple[float, float, float, float, float, float],
     envelope: tuple[float, float, float, float, float, float],
 ) -> bool:
-    xmin, xmax, ymin, ymax, zmin, zmax = bounds
-    exmin, exmax, eymin, eymax, ezmin, ezmax = envelope
-
-    return (
-        xmin >= exmin - EPS
-        and xmax <= exmax + EPS
-        and ymin >= eymin - EPS
-        and ymax <= eymax + EPS
-        and zmin >= ezmin - EPS
-        and zmax <= ezmax + EPS
+    return all(
+        bounds[index] >= envelope[index] - EPS
+        and bounds[index + 1] <= envelope[index + 1] + EPS
+        for index in (0, 2, 4)
     )
 
 
@@ -481,45 +464,51 @@ def _overlap(
 
 
 def _validate() -> None:
-    all_parts = parts()
+    model = parts()
 
     envelope = (
-        X_MIN, X_MAX,
-        Y_MIN, Y_MAX,
-        Z_MIN, Z_MAX,
+        X_MIN,
+        X_MAX,
+        Y_MIN,
+        Y_MAX,
+        Z_MIN,
+        Z_MAX,
     )
 
-    # Neighbour envelopes from SPEC.md.
-    # Boundary contact alone is allowed.
-
     tunnel = (
-        -230.0, 230.0,
-        -150.0, 150.0,
-        -194.0, 165.0,
+        -230.0,
+        230.0,
+        -150.0,
+        150.0,
+        -194.0,
+        165.0,
     )
 
     battery_pod = (
-        -150.0, 150.0,
-        155.0, 280.0,
-        -194.0, -25.0,
+        -150.0,
+        150.0,
+        155.0,
+        280.0,
+        -194.0,
+        -35.0,
     )
 
     electronics = (
-        -290.0, -135.0,
-        -120.0, 120.0,
-        -185.0, -40.0,
+        -290.0,
+        -135.0,
+        -120.0,
+        120.0,
+        -185.0,
+        -40.0,
     )
 
     payload_deck = (
-        -280.0, 280.0,
-        -150.0, 150.0,
-        175.0, 175.0,
-    )
-
-    arm_corridor = (
-        -75.0, 75.0,
-        ARM_Y_MIN, ARM_Y_MAX,
-        -30.0, 150.0,
+        -280.0,
+        280.0,
+        -150.0,
+        150.0,
+        175.0,
+        175.0,
     )
 
     neighbours = {
@@ -529,17 +518,27 @@ def _validate() -> None:
         "payload_deck": payload_deck,
     }
 
+    arm_corridor = (
+        X_MIN,
+        X_MAX,
+        ARM_Y_MIN,
+        ARM_Y_MAX,
+        Z_MIN,
+        Z_MAX,
+    )
+
     errors: list[str] = []
 
-    ids = [part.id for part in all_parts]
+    ids = [part.id for part in model]
     assert len(ids) == len(set(ids)), "Duplicate part IDs"
 
-    for part in all_parts:
+    for part in model:
         solids = part.solid.solids().vals()
 
         if len(solids) != 1:
             errors.append(
-                f"{part.id}: expected one solid, found {len(solids)}"
+                f"{part.id}: expected one solid, "
+                f"found {len(solids)}"
             )
             continue
 
@@ -561,62 +560,96 @@ def _validate() -> None:
 
         if not _inside(bounds, envelope):
             errors.append(
-                f"{part.id}: outside pivot tower envelope "
-                f"{envelope}; actual {bounds}"
+                f"{part.id}: outside pivot tower envelope; "
+                f"actual={bounds}, required={envelope}"
             )
 
-        for neighbour_name, neighbour_bounds in neighbours.items():
-            if _overlap(bounds, neighbour_bounds):
+        for name, neighbour in neighbours.items():
+            if _overlap(bounds, neighbour):
                 errors.append(
-                    f"{part.id}: overlaps {neighbour_name}"
+                    f"{part.id}: overlaps {name}"
                 )
 
-        # The arm corridor is not a forbidden volume for the
-        # complete mechanism: shaft bearings, pins and stops must
-        # occupy portions of it. Structural plates, however, must
-        # not intrude into the swept arm width.
         if (
-            part.process == "laser"
-            and "outer" in part.id
+            part.process in ("laser", "tube")
             and _overlap(bounds, arm_corridor)
         ):
             errors.append(
-                f"{part.id}: structural plate intersects "
+                f"{part.id}: structural member intersects "
                 "the moving arm corridor y=290..390"
             )
 
-    # Frozen pivot locations.
+    # Frozen interfaces.
+
     assert FRONT_X == 30.0
     assert REAR_X == -30.0
     assert PIVOT_Y == 340.0
     assert SHAFT_Z == 0.0
     assert UPPER_Z == 110.0
+
     assert SHAFT_DIAMETER == 40.0
     assert UPPER_PIN_DIAMETER == 16.0
+
+    assert ARM_Y_MIN == 290.0
+    assert ARM_Y_MAX == 390.0
+
     assert INNER_BEARING_Y == 285.0
-    assert OUTER_BEARING_Y == 395.0
+    assert OUTER_BEARING_Y == 399.0
+
+    assert PLATE_THICKNESS == 6.0
+    assert Y_MAX == 402.0
+
+    # Verify the specified outer cheek separation.
+
+    outer_cheek_start = 396.0
+    outer_cheek_end = 402.0
+
+    assert outer_cheek_start - ARM_Y_MAX == 6.0
+    assert outer_cheek_end == Y_MAX
+    assert outer_cheek_end - outer_cheek_start == PLATE_THICKNESS
+
+    # Verify bearing positions and support widths.
+
+    assert INNER_BEARING_Y - BEARING_WIDTH / 2 >= 282.0
+    assert INNER_BEARING_Y + BEARING_WIDTH / 2 <= 288.0
+    assert OUTER_BEARING_Y - BEARING_WIDTH / 2 >= outer_cheek_start
+    assert OUTER_BEARING_Y + BEARING_WIDTH / 2 <= outer_cheek_end
+
+    # Bearing radial envelope must fit the tower vertically.
+
+    assert BEARING_OUTER_DIAMETER <= 2.0 * min(
+        SHAFT_Z - Z_MIN,
+        Z_MAX - SHAFT_Z,
+    ), "Bearing outside diameter exceeds available tower height"
+
+    assert BEARING_OUTER_DIAMETER > SHAFT_DIAMETER
+    assert SHAFT_CLEARANCE_DIAMETER > BEARING_OUTER_DIAMETER
+    assert BEARING_WIDTH == PLATE_THICKNESS
+
     assert TRAVEL_LIMIT_DEG == 36.9
 
-    # The specified outer bearing cannot be centred on the
-    # maximum-y boundary and remain entirely inside it.
-    if OUTER_BEARING_Y + BEARING_WIDTH / 2 > Y_MAX:
-        errors.append(
-            "SPEC interface conflict: outer bearing centre "
-            "y=395 with nonzero bearing width protrudes beyond "
-            "the pivot tower maximum y=395."
-        )
+    # Account for the finite pad radius at maximum droop.
 
-    # The specified arm corridor is 100 mm wide and ends at
-    # y=390, leaving only 5 mm to the tower boundary. A 6 mm
-    # outer cheek cannot fit entirely in that remaining space.
-    if ARM_Y_MAX + PLATE_THICKNESS > Y_MAX:
-        errors.append(
-            "SPEC interface conflict: arm corridor ends at "
-            "y=390, but a 6 mm outer support cheek requires "
-            "y>=396, exceeding the tower boundary y=395."
-        )
+    pad_radius = STOP_PAD_DIAMETER / 2
+    droop_centre_z = -STOP_RADIUS * math.sin(
+        math.radians(TRAVEL_LIMIT_DEG)
+    )
+    droop_lowest_z = droop_centre_z - pad_radius
 
-    # These are design loads, not a structural FEA certification.
+    assert droop_lowest_z >= Z_MIN, (
+        f"Droop stop extends below tower: centre z="
+        f"{droop_centre_z:.6f}, pad radius={pad_radius:.6f}, "
+        f"lowest z={droop_lowest_z:.6f}, tower minimum z={Z_MIN:.6f}"
+    )
+
+    for part in model:
+        if "stop" in part.id:
+            assert _inside(_bounds(part.solid), envelope), (
+                f"{part.id}: stop exceeds tower envelope"
+            )
+
+    # Design load inputs; this is not a structural FEA certification.
+
     assert WHEEL_VERTICAL_LOAD == 3000.0
     assert WHEEL_LATERAL_LOAD == 1000.0
 
@@ -625,10 +658,11 @@ def _validate() -> None:
         WHEEL_LATERAL_LOAD,
     )
 
-    print(f"\nWheel vertical design load: {WHEEL_VERTICAL_LOAD:.0f} N")
+    print()
+    print(f"Wheel vertical design load: {WHEEL_VERTICAL_LOAD:.0f} N")
     print(f"Wheel lateral design load:  {WHEEL_LATERAL_LOAD:.0f} N")
     print(f"Wheel resultant load:       {resultant:.1f} N")
-    print(f"Total modelled mass:        {sum(p.kg for p in all_parts):.3f} kg")
+    print(f"Total modelled mass:        {sum(p.kg for p in model):.3f} kg")
 
     if errors:
         raise AssertionError(

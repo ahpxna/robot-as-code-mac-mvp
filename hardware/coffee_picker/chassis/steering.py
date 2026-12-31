@@ -118,9 +118,9 @@ def _feasible_scale(vectors):
 def wheel_commands(vx, vy, wz, contact_points):
     """Compute independent steering angles and signed linear wheel speeds.
 
-    A steering limit cannot be fixed by scaling velocity magnitude.
-    Infeasible velocity directions raise ValueError instead of being
-    silently clipped or discarded.
+    Steering limits are enforced through wheel reversal. Scaling cannot
+    correct an infeasible steering direction, so such requests raise
+    ValueError instead of silently dropping or clipping the command.
 
     Wheel order follows contact_points.
     """
@@ -137,9 +137,7 @@ def wheel_commands(vx, vy, wz, contact_points):
     )
 
     angles, speeds = _steering_solution(vectors)
-
-    scale = _feasible_scale(vectors)
-    speeds *= scale
+    speeds *= _feasible_scale(vectors)
 
     return angles, speeds
 
@@ -162,12 +160,10 @@ def crab(vx, vy, contact_points):
 def turn_on_spot(wz, contact_points):
     """Request rotation about the body origin.
 
-    At wheel positions (+/-440, +/-340) mm, pure rotation needs
-    steering angles of approximately +/-52.31 degrees after wheel
-    reversal. Therefore exact rotation in place is impossible
-    with the specified +/-45-degree steering limit.
-
-    Scaling wheel speeds cannot change this geometric requirement.
+    At wheel positions (+/-440, +/-340) mm, pure rotation requires
+    approximately 52.31 degrees of steering after wheel reversal.
+    Exact spot rotation is therefore impossible with the +/-45-degree
+    steering limit. Scaling wheel speeds cannot change this geometry.
     """
     return wheel_commands(0.0, 0.0, wz, contact_points)
 
@@ -214,8 +210,8 @@ def limited_wheel_commands(
 ):
     """Apply steering rate limits and preserve no-slip feasibility.
 
-    When steering is still moving, the requested velocity is uniformly
-    reduced to zero rather than driving in an incorrect direction.
+    Wheel speeds remain zero until steering reaches the requested
+    direction, preventing motion with incorrect wheel alignment.
     """
     target, speeds = wheel_commands(vx, vy, wz, contact_points)
 
@@ -310,7 +306,7 @@ def integrate_odometry(pose, body_velocity, dt):
         dx = (vx * np.cos(midpoint) - vy * np.sin(midpoint)) * dt
         dy = (vx * np.sin(midpoint) + vy * np.cos(midpoint)) * dt
     else:
-        next_yaw = yaw + delta_y
+        next_yaw = yaw + delta_yaw
 
         dx = (
             vx * (np.sin(next_yaw) - np.sin(yaw))

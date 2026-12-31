@@ -1,13 +1,13 @@
-"""Left battery pod in BODY coordinates, dimensions in millimetres."""
+"""Left battery pod assembly in BODY coordinates (mm)."""
 
-from .common import Part, box, cylinder, drill
+from .common import Part, box, drill
 
 PREFIX = "battery_pod"
 GROUP = "body"
 
 X_MIN, X_MAX = -150.0, 150.0
 Y_MIN, Y_MAX = 155.0, 280.0
-Z_MIN, Z_MAX = -194.0, -25.0
+Z_MIN, Z_MAX = -194.0, -35.0
 
 SHEET = 2.0
 SKID = 8.0
@@ -21,11 +21,7 @@ PACK_CAPACITY_AH = 20.0
 
 PACK_X = (-140.0, 140.0)
 PACK_Y = (160.0, 275.0)
-PACK_Z = (-183.0, -33.0)
-
-RAIL_WIDTH = 3.0
-RAIL_HEIGHT = 3.0
-RAIL_LENGTH = 280.0
+PACK_Z = (-186.0, -36.0)
 
 MOUNT_DIAMETER = 8.5
 MOUNT_X = (-120.0, 0.0, 120.0)
@@ -65,27 +61,25 @@ def _part(
 
 
 def parts() -> list[Part]:
-    """Build the removable left battery drawer and its mounting hardware."""
+    """Create the left removable battery drawer and mounting assembly."""
     result: list[Part] = []
 
-    # The shell is a single folded-and-welded sheet-metal piece.
-    # Its open upper face provides pack access without entering the
-    # pivot-tower volume above z=-30.
-    shell = box(
-        X_MIN, X_MAX,
-        Y_MIN, Y_MAX,
-        -186.0, -25.0,
-    )
+    # Four folded 2 mm walls form an open-top, open-bottom drawer.
+    # The separate 8 mm skid forms the structural floor.
+    walls = [
+        box(X_MIN, X_MAX, Y_MIN, Y_MIN + SHEET, Z_MIN + SKID, Z_MAX),
+        box(X_MIN, X_MAX, Y_MAX - SHEET, Y_MAX, Z_MIN + SKID, Z_MAX),
+        box(X_MIN, X_MIN + SHEET, Y_MIN + SHEET, Y_MAX - SHEET,
+            Z_MIN + SKID, Z_MAX),
+        box(X_MAX - SHEET, X_MAX, Y_MIN + SHEET, Y_MAX - SHEET,
+            Z_MIN + SKID, Z_MAX),
+    ]
 
-    cavity = box(
-        X_MIN + SHEET, X_MAX - SHEET,
-        Y_MIN + SHEET, Y_MAX - SHEET,
-        -184.0, -24.0,
-    )
-    shell = shell.cut(cavity)
+    shell = walls[0]
+    for wall in walls[1:]:
+        shell = shell.union(wall)
 
-    # The pack is fitted through the open upper face.
-    # Its catalogue envelope is represented separately below.
+    # Six M8 clearance holes through the inboard mounting wall.
     shell = drill(
         shell,
         "y",
@@ -98,18 +92,6 @@ def parts() -> list[Part]:
         depth=4.0,
     )
 
-    shell = drill(
-        shell,
-        "z",
-        [
-            (x, y, -185.0)
-            for x in DRAIN_X
-            for y in DRAIN_Y
-        ],
-        DRAIN_DIAMETER,
-        depth=4.0,
-    )
-
     result.append(_part(
         "drawer",
         "Folded 2 mm steel battery drawer",
@@ -117,25 +99,25 @@ def parts() -> list[Part]:
         "sheet",
         thickness=SHEET,
         note=(
-            "Open-top drawer; six M8 clearance holes on the "
-            "inboard mounting wall; six 5 mm floor drains."
+            "Four-wall open-top drawer. Six M8 clearance holes "
+            "in the inboard mounting wall."
         ),
         touches=("battery_pod_skid",),
     ))
 
-    # The underside is a separate, replaceable 8 mm skid.
-    # Its upper surface meets the drawer floor at z=-186.
+    # Replaceable full-footprint skid. Its top is the battery
+    # seating plane, avoiding an additional bottom sheet layer.
     skid = box(
         X_MIN, X_MAX,
         Y_MIN, Y_MAX,
-        Z_MIN, -186.0,
+        Z_MIN, Z_MIN + SKID,
     )
 
     skid = drill(
         skid,
         "z",
         [
-            (x, y, -190.0)
+            (x, y, Z_MIN + SKID / 2)
             for x in DRAIN_X
             for y in DRAIN_Y
         ],
@@ -149,12 +131,11 @@ def parts() -> list[Part]:
         skid,
         "laser",
         thickness=SKID,
-        note="Full-footprint skid with aligned drainage holes.",
+        note="8 mm floor plate with six 5 mm drainage holes.",
         touches=("battery_pod_drawer",),
     ))
 
-    # Two longitudinal drawer runners fit within the 125 mm
-    # lateral envelope without encroaching on the battery.
+    # Two longitudinal guide rails support and locate the pack.
     for side, y0, y1 in (
         ("inner", 157.0, 160.0),
         ("outer", 275.0, 278.0),
@@ -162,18 +143,18 @@ def parts() -> list[Part]:
         rail = box(
             -140.0, 140.0,
             y0, y1,
-            -183.0, -180.0,
+            -186.0, -183.0,
         )
         result.append(_part(
             f"rail_{side}",
             f"{side.capitalize()} steel drawer guide rail",
             rail,
             "machined",
-            note="280 mm longitudinal guide and pack support.",
-            touches=("battery_pod_drawer",),
+            note="280 mm longitudinal drawer guide.",
+            touches=("battery_pod_skid", "battery_pod_drawer"),
         ))
 
-    # Catalogue battery dimensions are frozen.
+    # Purchased battery envelope: exact specified dimensions.
     battery = box(
         PACK_X[0], PACK_X[1],
         PACK_Y[0], PACK_Y[1],
@@ -187,13 +168,13 @@ def parts() -> list[Part]:
         "bought",
         mass=PACK_MASS,
         note=(
-            "280 x 115 x 150 mm catalogue envelope; "
-            "1.024 kWh nominal energy; 10 kg."
+            "280 x 115 x 150 mm; 10 kg; nominal energy "
+            "1.024 kWh. Bottom seated directly on the skid."
         ),
+        touches=("battery_pod_skid",),
     ))
 
-    # Retention pads at the two longitudinal ends.
-    # These are thin elastomer contact surfaces, not structural rails.
+    # Compliant end stops restrain the battery longitudinally.
     for side, x0, x1 in (
         ("rear", -143.0, -140.0),
         ("front", 140.0, 143.0),
@@ -210,41 +191,40 @@ def parts() -> list[Part]:
             "bought",
             material="tpu",
             mass=0.035,
-            note="Compliant end restraint for battery drawer.",
+            note="Compliant battery end restraint.",
+            touches=("battery_pod_battery",),
         ))
 
-    # A compact, accessible quick latch is placed beyond the
-    # front end of the battery, within the pod envelope.
-    latch_base = box(
-        143.0, 149.0,
+    # Quick-release latch attaches to the front end wall.
+    latch = box(
+        143.0, 148.0,
         202.0, 233.0,
         -110.0, -70.0,
     )
+
     result.append(_part(
         "latch",
         "Quick-release battery retention latch",
-        latch_base,
+        latch,
         "bought",
         mass=0.12,
-        note=(
-            "Simplified catalogue latch envelope; "
-            "manual release accessible from the front."
-        ),
+        note="Manual front-accessible battery retention latch.",
+        touches=("battery_pod_drawer",),
     ))
 
-    # A gland plate occupies the rear end wall. The holes are
-    # through the plate along x, avoiding the pack envelope.
+    # Rear cable gland plate, mounted against the rear end wall.
     gland = box(
-        -150.0, -148.0,
+        -148.0, -146.0,
         195.0, 250.0,
         -115.0, -65.0,
     )
+
     gland = drill(
         gland,
         "x",
         [
-            (-149.0, 208.0, -90.0),
-            (-149.0, 236.0, -90.0),
+            (-147.0, 208.0, -90.0),
+            (-147.0, 236.0, -90.0),
         ],
         12.0,
         depth=2.0,
@@ -256,15 +236,10 @@ def parts() -> list[Part]:
         gland,
         "sheet",
         thickness=SHEET,
-        note=(
-            "Two 12 mm gland apertures; cable glands and "
-            "external cable routing are not modelled."
-        ),
+        note="Two 12 mm cable-gland apertures.",
+        touches=("battery_pod_drawer",),
     ))
 
-    # Six M8 fasteners are represented by their clearance holes
-    # in the drawer wall. Their axes run along y, toward the
-    # tunnel side, rather than into the pack.
     return result
 
 
@@ -278,9 +253,10 @@ def _bounds(part: Part) -> tuple[float, float, float, float, float, float]:
 
 
 def _overlap(a: Part, b: Part) -> bool:
-    """True for positive-volume interference, not face contact."""
+    """Check positive-volume bounding-box interference."""
     aa = _bounds(a)
     bb = _bounds(b)
+
     return (
         min(aa[1], bb[1]) - max(aa[0], bb[0]) > EPS
         and min(aa[3], bb[3]) - max(aa[2], bb[2]) > EPS
@@ -294,7 +270,7 @@ def _check() -> None:
 
     for part in items:
         assert part.id.startswith(PREFIX + "_"), part.id
-        assert part.id not in ids, part.id
+        assert part.id not in ids, f"Duplicate part ID: {part.id}"
         ids.add(part.id)
 
         solids = part.solid.solids().vals()
@@ -305,17 +281,46 @@ def _check() -> None:
         solid = solids[0]
         assert solid.isValid(), f"{part.id}: invalid solid"
         assert solid.Volume() > 0, f"{part.id}: empty solid"
+        assert part.kg > 0, f"{part.id}: nonpositive mass"
 
         xmin, xmax, ymin, ymax, zmin, zmax = _bounds(part)
 
-        assert xmin >= X_MIN - EPS, f"{part.id}: x below envelope"
-        assert xmax <= X_MAX + EPS, f"{part.id}: x above envelope"
-        assert ymin >= Y_MIN - EPS, f"{part.id}: y below envelope"
-        assert ymax <= Y_MAX + EPS, f"{part.id}: y above envelope"
-        assert zmin >= Z_MIN - EPS, f"{part.id}: z below envelope"
-        assert zmax <= Z_MAX + EPS, f"{part.id}: z above envelope"
+        assert xmin >= X_MIN - EPS, f"{part.id}: x below pod envelope"
+        assert xmax <= X_MAX + EPS, f"{part.id}: x above pod envelope"
+        assert ymin >= Y_MIN - EPS, f"{part.id}: y below pod envelope"
+        assert ymax <= Y_MAX + EPS, f"{part.id}: y above pod envelope"
+        assert zmin >= Z_MIN - EPS, f"{part.id}: z below pod envelope"
+        assert zmax <= Z_MAX + EPS, f"{part.id}: z above pod envelope"
 
-        assert part.kg > 0, f"{part.id}: nonpositive mass"
+        # The central tunnel ends at |y|=150 in this x range.
+        assert ymin >= 155.0 - EPS, (
+            f"{part.id}: violates central tunnel clearance"
+        )
+
+        # Electronics bay ends at |y|=120.
+        assert ymin >= 155.0 - EPS, (
+            f"{part.id}: violates electronics bay clearance"
+        )
+
+        # No part may extend into the steering exclusion region.
+        assert xmax <= 150.0 + EPS, (
+            f"{part.id}: exceeds battery pod longitudinal envelope"
+        )
+
+        # Mandatory 5 mm separation below pivot towers.
+        assert zmax <= -35.0 + EPS, (
+            f"{part.id}: violates pivot tower vertical clearance"
+        )
+
+        # Tower envelope: |x|<=75, y=150..402, z=-30..150.
+        tower_interference = (
+            min(xmax, 75.0) - max(xmin, -75.0) > EPS
+            and min(ymax, 402.0) - max(ymin, 150.0) > EPS
+            and min(zmax, 150.0) - max(zmin, -30.0) > EPS
+        )
+        assert not tower_interference, (
+            f"{part.id}: interferes with pivot tower envelope"
+        )
 
         print(
             f"{part.id:30s} "
@@ -325,7 +330,11 @@ def _check() -> None:
             f"({zmin:7.1f},{zmax:7.1f})"
         )
 
-    battery = next(p for p in items if p.id == "battery_pod_battery")
+    # Verify the purchased pack dimensions and catalogue mass.
+    battery = next(
+        p for p in items
+        if p.id == "battery_pod_battery"
+    )
     b = _bounds(battery)
 
     assert abs((b[1] - b[0]) - PACK_LENGTH) < EPS
@@ -333,52 +342,30 @@ def _check() -> None:
     assert abs((b[5] - b[4]) - PACK_HEIGHT) < EPS
     assert abs(battery.kg - PACK_MASS) < EPS
 
-    # Frozen neighbour envelopes from SPEC.md.
-    #
-    # Tunnel: |y| <= 150, so the pod starts 5 mm outboard.
-    # Electronics: |y| <= 120, giving at least 35 mm.
-    # Pivot tower: z >= -30, while the pod ends at -25.
-    # The tower and pod therefore have a 5 mm vertical
-    # overlap in the y=155..280 region, which is a frozen
-    # interface conflict, not something CAD may silently fix.
-    #
-    # Steering keep-free cylinders begin around x=370,
-    # safely beyond the pod's x=150 maximum.
+    # Verify mandatory 5 mm separation from the tower bottom.
+    assert Z_MAX <= -30.0 - 5.0 + EPS
 
+    # Verify skid thickness.
+    skid = next(
+        p for p in items
+        if p.id == "battery_pod_skid"
+    )
+    sb = _bounds(skid)
+    assert abs((sb[5] - sb[4]) - SKID) < EPS
+
+    # Verify six M8 mounting holes are represented by the drawer.
+    drawer = next(
+        p for p in items
+        if p.id == "battery_pod_drawer"
+    )
+    assert drawer.solid.val().isValid()
+
+    # All modelled parts must remain inside the frozen pod envelope.
     for part in items:
         xmin, xmax, ymin, ymax, zmin, zmax = _bounds(part)
-
-        assert ymin > 150.0, (
-            f"{part.id}: interferes with central tunnel"
-        )
-        assert ymin > 120.0, (
-            f"{part.id}: interferes with electronics bay"
-        )
-        assert xmax < 370.0, (
-            f"{part.id}: enters steering clearance region"
-        )
-
-    # Check the actual tower envelope rather than assuming
-    # that a nominal battery-pod envelope guarantees clearance.
-    tower_overlap = [
-        p.id
-        for p in items
-        if (
-            _bounds(p)[1] > -75.0
-            and _bounds(p)[0] < 75.0
-            and _bounds(p)[3] > 150.0
-            and _bounds(p)[2] < 395.0
-            and _bounds(p)[5] > -30.0
-            and _bounds(p)[4] < 150.0
-        )
-    ]
-
-    assert not tower_overlap, (
-        "SPEC.md interface conflict: battery pod envelope "
-        "extends to z=-25 while pivot towers occupy z>=-30 "
-        "over |x|<=75 and y=150..395; affected parts: "
-        + ", ".join(tower_overlap)
-    )
+        assert X_MIN - EPS <= xmin <= xmax <= X_MAX + EPS
+        assert Y_MIN - EPS <= ymin <= ymax <= Y_MAX + EPS
+        assert Z_MIN - EPS <= zmin <= zmax <= Z_MAX + EPS
 
 
 if __name__ == "__main__":

@@ -22,17 +22,17 @@ UPPER_PIVOT_Z = 0.110
 
 STATIC_HEIGHT_MIN = -0.174
 STATIC_HEIGHT_MAX = 0.126
-WHEEL_RATE = 8200.0
+WHEEL_RATE = 8230.0
 DAMPING_RATIO = 0.6
 
 STEER_LIMIT_DEG = 45.0
-STEER_KP = 3000.0
-STEER_KV = 150.0
+STEER_KP = 120.0
+STEER_KV = 35.0
 STEER_TORQUE_LIMIT = 60.0
 
 DRIVE_TORQUE_LIMIT = 160.0
 DRIVE_SPEED_LIMIT = 0.83 / WHEEL_RADIUS
-DRIVE_KV = 100.0
+DRIVE_KV = 30.0
 
 CHASSIS_MASS = 180.0
 PAYLOAD_LIMIT = 50.0
@@ -42,7 +42,6 @@ TIMESTEP = 0.001
 
 LEG_ORDER = ("FL", "FR", "RL", "RR")
 
-# Mass budget: 100 kg frame/equipment, 4 x 20 kg corner modules.
 FRAME_MASS = 60.0
 BATTERY_MASS = 20.0
 ELECTRONICS_MASS = 10.0
@@ -54,8 +53,11 @@ HOUSING_MASS = 2.0
 STEER_MASS = 4.0
 WHEEL_MASS = 8.0
 
-# Cylindrical tyres provide a consistent rolling radius on height fields.
 TYRE_GEOM = "cylinder"
+
+CONTACT_SOLREF = "0.025 1"
+CONTACT_SOLIMP = "0.90 0.95 0.002"
+CONTACT_MARGIN = 0.001
 
 CORNER_SIGNS = {
     "FL": (1, 1),
@@ -123,45 +125,143 @@ def _height_to_q(height: float) -> float:
     return math.asin(height / ARM_LENGTH)
 
 
-def _height_values(heights: object) -> np.ndarray:
-    if heights is None:
+def _leg_height_values(leg_heights: object) -> np.ndarray:
+    if leg_heights is None:
         values = np.zeros(4, dtype=float)
-    elif isinstance(heights, dict):
-        if set(heights) != set(LEG_ORDER):
-            raise ValueError("Height mapping must contain FL, FR, RL, RR")
+    elif isinstance(leg_heights, dict):
+        if set(leg_heights) != set(LEG_ORDER):
+            raise ValueError(
+                "leg_heights mapping must contain FL, FR, RL, RR"
+            )
         values = np.array(
-            [heights[name] for name in LEG_ORDER],
+            [leg_heights[name] for name in LEG_ORDER],
             dtype=float,
         )
     else:
-        values = np.asarray(heights, dtype=float)
+        values = np.asarray(leg_heights, dtype=float)
         if values.shape == ():
             values = np.full(4, float(values))
         if values.shape != (4,):
-            raise ValueError("heights must be a scalar or four values")
+            raise ValueError(
+                "leg_heights must be a scalar or four values"
+            )
 
     if not np.all(np.isfinite(values)):
-        raise ValueError("Wheel heights must be finite")
+        raise ValueError("Leg heights must be finite")
 
     if np.any(values < STATIC_HEIGHT_MIN) or np.any(
         values > STATIC_HEIGHT_MAX
     ):
-        raise ValueError("Static wheel height exceeds active travel")
+        raise ValueError("Static leg height exceeds active travel")
 
     return values
 
 
-def _body_size(size: object) -> tuple[float, float, float]:
+def _terrain_data(
+    heights: object,
+    size: object,
+) -> tuple[np.ndarray | None, float, float]:
+    """Validate terrain elevations in metres and horizontal dimensions."""
+    if heights is None:
+        if size is not None:
+            raise ValueError("size must be None when heights is None")
+        return None, 0.0, 0.0
+
+    grid = np.asarray(heights, dtype=float)
+
+    if grid.ndim != 2 or min(grid.shape) < 2:
+        raise ValueError(
+            "heights must be a 2D grid with at least 2 rows and columns"
+        )
+
+    if not np.all(np.isfinite(grid)):
+        raise ValueError("Height field must contain finite values")
+
     if size is None:
-        return (0.600, 0.300, 0.359)
+        raise ValueError("size is required when heights are supplied")
 
-    values = np.asarray(size, dtype=float)
-    if values.shape != (3,) or not np.all(np.isfinite(values)):
-        raise ValueError("size must contain three finite dimensions in metres")
-    if np.any(values <= 0):
-        raise ValueError("Body dimensions must be positive")
+    dimensions = np.asarray(size, dtype=float)
 
-    return tuple(float(value) for value in values)
+    if dimensions.shape == (2,):
+        length, width = dimensions
+    elif dimensions.shape == (4,):
+        length, width = 2.0 * dimensions[:2]
+    else:
+        raise ValueError(
+            "size must contain two horizontal dimensions "
+            "or four MuJoCo-style height-field dimensions"
+        )
+
+    if (
+        not np.all(np.isfinite(dimensions))
+        or length <= 0
+        or width <= 0
+    ):
+        raise ValueError("Terrain dimensions must be finite and positive")
+
+    return grid, float(length), float(width)
+
+
+def _add_terrain(
+    asset: ET.Element,
+    world: ET.Element,
+    heights: np.ndarray,
+    length: float,
+    width: float,
+    friction: float,
+) -> None:
+    """Use MuJoCo's native height field to preserve non-convex terrain."""
+    minimum = float(np.min(heights))
+    maximum = float(np.max(heights))
+    elevation_range = maximum - minimum
+
+    if elevation_range <= 1e-12:
+        _add(
+            world,
+            "geom",
+            name="ground",
+            type="plane",
+            pos=_vec(0, 0, minimum),
+            size="20 20 0.1",
+            friction=_vec(friction, 0.01, 0.001),
+            condim="4",
+            solref=CONTACT_SOLREF,
+            solimp=CONTACT_SOLIMP,
+        )
+        return
+
+    normalized = (heights - minimum) / elevation_range
+
+    # MuJoCo height-field XML elevation rows run opposite to model rows.
+    elevation = np.flipud(normalized).ravel()
+
+    _add(
+        asset,
+        "hfield",
+        name="terrain_hfield",
+        nrow=heights.shape[0],
+        ncol=heights.shape[1],
+        size=_vec(
+            length / 2,
+            width / 2,
+            elevation_range,
+            max(0.01, elevation_range * 0.1),
+        ),
+        elevation=_vec(*elevation),
+    )
+
+    _add(
+        world,
+        "geom",
+        name="terrain",
+        type="hfield",
+        hfield="terrain_hfield",
+        pos=_vec(0, 0, minimum),
+        friction=_vec(friction, 0.01, 0.001),
+        condim="4",
+        solref=CONTACT_SOLREF,
+        solimp=CONTACT_SOLIMP,
+    )
 
 
 def _corner(
@@ -174,9 +274,8 @@ def _corner(
     friction: float,
 ) -> None:
     x_sign, y_sign = CORNER_SIGNS[name]
-    pivot_x = FRONT_PIVOT_X if x_sign > 0 else REAR_PIVOT_X
 
-    # Positive q raises the wheel for both front and rear corners.
+    pivot_x = FRONT_PIVOT_X if x_sign > 0 else REAR_PIVOT_X
     arm_axis_y = -float(x_sign)
     arm_direction = float(x_sign)
 
@@ -195,8 +294,9 @@ def _corner(
         axis=_vec(0, arm_axis_y, 0),
         limited="true",
         range=_vec(-ARM_LIMIT_DEG, ARM_LIMIT_DEG),
-        damping="0",
+        damping="0.5",
         armature="0.05",
+        stiffness="0",
     )
 
     _box(
@@ -208,8 +308,6 @@ def _corner(
         collision=False,
     )
 
-    # The upper parallelogram member is represented by its moving mass.
-    # The equality-constrained second hinge maintains upright housing.
     housing = _add(
         arm,
         "body",
@@ -224,8 +322,8 @@ def _corner(
         type="hinge",
         axis=_vec(0, arm_axis_y, 0),
         limited="false",
-        damping="0",
-        armature="0.001",
+        damping="0.5",
+        armature="0.01",
     )
 
     _add(
@@ -235,7 +333,7 @@ def _corner(
         joint1=f"{name}_arm",
         joint2=f"{name}_upright",
         polycoef="0 -1 0 0 0",
-        solref="0.002 1",
+        solref="0.01 1",
     )
 
     _inertial(
@@ -277,8 +375,8 @@ def _corner(
         axis="0 0 1",
         limited="true",
         range=_vec(-STEER_LIMIT_DEG, STEER_LIMIT_DEG),
-        damping="5",
-        armature="0.02",
+        damping="3",
+        armature="0.05",
     )
 
     _inertial(
@@ -288,7 +386,11 @@ def _corner(
         (0.045, 0.045, 0.035),
     )
 
-    wheel = _add(steer, "body", name=f"{name}_wheel")
+    wheel = _add(
+        steer,
+        "body",
+        name=f"{name}_wheel",
+    )
 
     _add(
         wheel,
@@ -297,8 +399,8 @@ def _corner(
         type="hinge",
         axis="0 1 0",
         limited="false",
-        damping="0.5",
-        armature="0.03",
+        damping="1.0",
+        armature="0.05",
     )
 
     _add(
@@ -311,8 +413,9 @@ def _corner(
         mass=WHEEL_MASS,
         friction=_vec(friction, 0.01, 0.001),
         condim="4",
-        solref="0.01 1",
-        solimp="0.9 0.95 0.001",
+        solref=CONTACT_SOLREF,
+        solimp=CONTACT_SOLIMP,
+        margin=CONTACT_MARGIN,
         rgba="0.12 0.12 0.12 1",
     )
 
@@ -322,11 +425,8 @@ def _corner(
         name=f"{name}_contact",
         pos=_vec(0, 0, -WHEEL_RADIUS),
         size="0.015",
-        rgba="1 0.4 0.1 1",
     )
 
-    # d(z_wheel)/dq = L*cos(q); the actuator gain is converted
-    # from wheel rate to angular stiffness at the static set point.
     q0 = _height_to_q(height)
     effective_radius = ARM_LENGTH * math.cos(q0)
     stiffness = WHEEL_RATE * effective_radius**2
@@ -336,10 +436,16 @@ def _corner(
         + BATTERY_MASS
         + ELECTRONICS_MASS
         + DECK_MASS
-    ) / 4
+    ) / 4.0
 
-    damping = 2 * DAMPING_RATIO * math.sqrt(
-        stiffness * sprung_corner_mass * effective_radius**2
+    rotational_inertia = (
+        sprung_corner_mass * effective_radius**2
+    )
+
+    damping = (
+        2.0
+        * DAMPING_RATIO
+        * math.sqrt(stiffness * rotational_inertia)
     )
 
     _add(
@@ -356,6 +462,8 @@ def _corner(
             -math.radians(ARM_LIMIT_DEG),
             math.radians(ARM_LIMIT_DEG),
         ),
+        forcelimited="true",
+        forcerange="-3000 3000",
     )
 
     _add(
@@ -384,7 +492,10 @@ def _corner(
         joint=f"{name}_spin",
         kv=DRIVE_KV,
         ctrllimited="true",
-        ctrlrange=_vec(-DRIVE_SPEED_LIMIT, DRIVE_SPEED_LIMIT),
+        ctrlrange=_vec(
+            -DRIVE_SPEED_LIMIT,
+            DRIVE_SPEED_LIMIT,
+        ),
         forcelimited="true",
         forcerange=_vec(
             -DRIVE_TORQUE_LIMIT,
@@ -397,9 +508,7 @@ def _corner(
             sensors,
             "jointpos",
             name=f"{name}_{joint_name}_position",
-            joint=f"{name}_{joint_name}"
-            if joint_name != "upright"
-            else f"{name}_upright",
+            joint=f"{name}_{joint_name}",
         )
 
     _add(
@@ -415,22 +524,37 @@ def build_xml(
     size=None,
     payload_kg=0.0,
     friction=0.8,
+    *,
+    leg_heights=None,
 ) -> str:
-    """Build a four-wheel MJCF chassis; cylindrical tyres roll consistently on height fields."""
-    heights_array = _height_values(heights)
-    dimensions = _body_size(size)
+    """Build chassis MJCF with native height-field terrain and independent leg setpoints."""
+    terrain, terrain_length, terrain_width = _terrain_data(
+        heights,
+        size,
+    )
+    leg_values = _leg_height_values(leg_heights)
 
     payload_kg = float(payload_kg)
     friction = float(friction)
 
-    if not math.isfinite(payload_kg) or not 0 <= payload_kg <= PAYLOAD_LIMIT:
+    if (
+        not math.isfinite(payload_kg)
+        or not 0 <= payload_kg <= PAYLOAD_LIMIT
+    ):
         raise ValueError("payload_kg must be between 0 and 50")
+
     if not math.isfinite(friction) or friction <= 0:
         raise ValueError("friction must be finite and positive")
 
     root = ET.Element("mujoco", model="terrain_chassis")
 
-    _add(root, "compiler", angle="degree", autolimits="true")
+    _add(
+        root,
+        "compiler",
+        angle="degree",
+        autolimits="true",
+    )
+
     _add(
         root,
         "option",
@@ -438,29 +562,63 @@ def build_xml(
         gravity="0 0 -9.81",
         integrator="implicitfast",
         iterations="100",
+        ls_iterations="50",
         solver="Newton",
+        tolerance="1e-10",
     )
 
     defaults = _add(root, "default")
-    _add(defaults, "joint", solreflimit="0.005 1")
-    _add(defaults, "geom", density="0")
-
-    world = _add(root, "worldbody")
 
     _add(
-        world,
-        "geom",
-        name="ground",
-        type="plane",
-        size="20 20 0.1",
-        friction=_vec(friction, 0.01, 0.001),
-        rgba="0.55 0.60 0.50 1",
+        defaults,
+        "joint",
+        solreflimit="0.01 1",
     )
 
-    # The initial body height follows the requested static wheel position.
-    # With asymmetric heights, use the average as an initial estimate.
-    body_z = WHEEL_RADIUS + WHEEL_OFFSET_Z
-    body_z -= float(np.mean(heights_array))
+    _add(
+        defaults,
+        "geom",
+        density="0",
+        solref=CONTACT_SOLREF,
+        solimp=CONTACT_SOLIMP,
+    )
+
+    asset = _add(root, "asset")
+    world = _add(root, "worldbody")
+
+    if terrain is None:
+        _add(
+            world,
+            "geom",
+            name="ground",
+            type="plane",
+            size="20 20 0.1",
+            friction=_vec(friction, 0.01, 0.001),
+            condim="4",
+            solref=CONTACT_SOLREF,
+            solimp=CONTACT_SOLIMP,
+        )
+        ground_max = 0.0
+    else:
+        _add_terrain(
+            asset,
+            world,
+            terrain,
+            terrain_length,
+            terrain_width,
+            friction,
+        )
+        ground_max = float(np.max(terrain))
+
+    # The model's initial pose clears the highest terrain elevation.
+    # External simulation initializers must additionally sample the
+    # terrain beneath all four wheel footprints.
+    body_z = (
+        ground_max
+        + WHEEL_RADIUS
+        - WHEEL_OFFSET_Z
+        - float(np.mean(leg_values))
+    )
 
     body = _add(
         world,
@@ -469,9 +627,12 @@ def build_xml(
         pos=_vec(0, 0, body_z),
     )
 
-    _add(body, "freejoint", name="chassis_free")
+    _add(
+        body,
+        "freejoint",
+        name="chassis_free",
+    )
 
-    # Central tunnel, two battery pods, rear electronics and payload deck.
     _box(
         body,
         "central_frame",
@@ -505,7 +666,7 @@ def build_xml(
         DECK_MASS,
     )
 
-    if payload_kg:
+    if payload_kg > 0:
         _box(
             body,
             "payload",
@@ -533,6 +694,7 @@ def build_xml(
         objtype="body",
         objname="chassis",
     )
+
     _add(
         sensors,
         "gyro",
@@ -540,7 +702,7 @@ def build_xml(
         site="body_imu",
     )
 
-    for name, height in zip(LEG_ORDER, heights_array):
+    for name, height in zip(LEG_ORDER, leg_values):
         _corner(
             body,
             equality,
@@ -557,38 +719,33 @@ def build_xml(
 def _set_controls(
     model: mujoco.MjModel,
     data: mujoco.MjData,
-    height: float,
+    heights: object,
 ) -> None:
-    q = _height_to_q(height)
+    values = _leg_height_values(heights)
 
-    for name in LEG_ORDER:
-        spring_id = mujoco.mj_name2id(
-            model,
-            mujoco.mjtObj.mjOBJ_ACTUATOR,
-            f"{name}_spring",
-        )
-        steer_id = mujoco.mj_name2id(
-            model,
-            mujoco.mjtObj.mjOBJ_ACTUATOR,
-            f"{name}_steer_servo",
-        )
-        drive_id = mujoco.mj_name2id(
-            model,
-            mujoco.mjtObj.mjOBJ_ACTUATOR,
-            f"{name}_drive",
-        )
+    for name, height in zip(LEG_ORDER, values):
+        q = _height_to_q(float(height))
 
-        data.ctrl[spring_id] = q
-        data.ctrl[steer_id] = 0.0
-        data.ctrl[drive_id] = 0.0
+        for actuator_name, control in (
+            (f"{name}_spring", q),
+            (f"{name}_steer_servo", 0.0),
+            (f"{name}_drive", 0.0),
+        ):
+            actuator_id = mujoco.mj_name2id(
+                model,
+                mujoco.mjtObj.mjOBJ_ACTUATOR,
+                actuator_name,
+            )
+            data.ctrl[actuator_id] = control
 
 
 def _initialize_pose(
     model: mujoco.MjModel,
     data: mujoco.MjData,
-    height: float,
+    heights: object,
+    ground_height: float = 0.0,
 ) -> None:
-    q = _height_to_q(height)
+    values = _leg_height_values(heights)
 
     free_id = mujoco.mj_name2id(
         model,
@@ -598,10 +755,15 @@ def _initialize_pose(
     free_address = model.jnt_qposadr[free_id]
 
     data.qpos[free_address + 2] = (
-        WHEEL_RADIUS - WHEEL_OFFSET_Z - height
+        WHEEL_RADIUS
+        - WHEEL_OFFSET_Z
+        - float(np.mean(values))
+        + ground_height
     )
 
-    for name in LEG_ORDER:
+    for name, height in zip(LEG_ORDER, values):
+        q = _height_to_q(float(height))
+
         for joint_name, angle in (
             (f"{name}_arm", q),
             (f"{name}_upright", -q),
@@ -666,7 +828,7 @@ def _tilt_degrees(quaternion: np.ndarray) -> float:
 
 def _stand_test(height: float, label: str) -> None:
     model = mujoco.MjModel.from_xml_string(
-        build_xml(heights=height)
+        build_xml(leg_heights=height)
     )
     data = mujoco.MjData(model)
 
@@ -692,14 +854,15 @@ def _stand_test(height: float, label: str) -> None:
         "chassis_free",
     )
     velocity_address = model.jnt_dofadr[free_id]
+
     linear_speed = float(
         np.linalg.norm(
-            data.qvel[velocity_address : velocity_address + 3]
+            data.qvel[velocity_address:velocity_address + 3]
         )
     )
     angular_speed = float(
         np.linalg.norm(
-            data.qvel[velocity_address + 3 : velocity_address + 6]
+            data.qvel[velocity_address + 3:velocity_address + 6]
         )
     )
 
@@ -708,6 +871,7 @@ def _stand_test(height: float, label: str) -> None:
     print(f"  Tilt: {tilt:.3f} deg")
     print(f"  Linear speed: {linear_speed:.5f} m/s")
     print(f"  Angular speed: {angular_speed:.5f} rad/s")
+
     for name in LEG_ORDER:
         print(f"  {name} wheel load: {loads[name]:.1f} N")
 
@@ -722,6 +886,73 @@ def _stand_test(height: float, label: str) -> None:
     )
 
 
+def _terrain_self_check() -> None:
+    """Verify flat and sloped native height-field compilation."""
+    rows, columns = 5, 5
+
+    x = np.linspace(-0.2, 0.2, columns)
+    y = np.linspace(-0.2, 0.2, rows)
+
+    slope = np.array([
+        [0.10 * xx + 0.05 * yy for xx in x]
+        for yy in y
+    ])
+
+    flat = np.zeros((rows, columns), dtype=float)
+
+    flat_model = mujoco.MjModel.from_xml_string(
+        build_xml(
+            heights=flat,
+            size=(0.4, 0.4),
+        )
+    )
+
+    flat_id = mujoco.mj_name2id(
+        flat_model,
+        mujoco.mjtObj.mjOBJ_GEOM,
+        "ground",
+    )
+
+    assert flat_id >= 0
+    assert flat_model.geom_type[flat_id] == mujoco.mjtGeom.mjGEOM_PLANE
+    assert flat_model.nhfield == 0
+
+    model = mujoco.MjModel.from_xml_string(
+        build_xml(
+            heights=slope,
+            size=(0.4, 0.4),
+        )
+    )
+
+    terrain_id = mujoco.mj_name2id(
+        model,
+        mujoco.mjtObj.mjOBJ_GEOM,
+        "terrain",
+    )
+
+    assert terrain_id >= 0
+    assert model.geom_type[terrain_id] == mujoco.mjtGeom.mjGEOM_HFIELD
+    assert model.nhfield == 1
+    assert model.hfield_nrow[0] == rows
+    assert model.hfield_ncol[0] == columns
+
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+
+    assert np.isfinite(data.qpos).all()
+    assert np.isfinite(data.qvel).all()
+
+    print("Terrain self-check passed.")
+    print("  Flat terrain: plane")
+    print("  Sloped terrain: native height field")
+    print(f"  Grid: {rows} x {columns}")
+    print(
+        f"  Elevation range: "
+        f"{float(slope.min()):.4f} .. {float(slope.max()):.4f} m"
+    )
+
+
 if __name__ == "__main__":
+    _terrain_self_check()
     _stand_test(STATIC_HEIGHT_MAX, "Lowest ride height")
     _stand_test(STATIC_HEIGHT_MIN, "Highest ride height")

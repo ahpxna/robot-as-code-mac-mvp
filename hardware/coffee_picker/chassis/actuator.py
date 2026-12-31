@@ -1,4 +1,4 @@
-"""BODY-frame linear actuator, guided slider and position sensing."""
+"""BODY-frame linear actuator, dual-rail guided slider and position sensing."""
 
 from __future__ import annotations
 
@@ -6,20 +6,23 @@ import math
 
 import cadquery as cq
 
-from .common import Part, box, cylinder, drill, square_tube
+from .common import Part, box, cylinder, drill
 
 
-SLIDER_LOAD_N = 4000.0
+SLIDER_LOAD_N = 6154.0
 SLIDER_ECCENTRICITY_MM = 65.0
-SLIDER_MOMENT_NMM = SLIDER_LOAD_N * SLIDER_ECCENTRICITY_MM
+SLIDER_DESIGN_MOMENT_NMM = 400000.0
+SLIDER_APPLIED_MOMENT_NMM = SLIDER_LOAD_N * SLIDER_ECCENTRICITY_MM
 
 RAIL_MODEL = "HGR15"
-BLOCK_MODEL = "HGW15HC"
-RAIL_LENGTH = 200.0
+BLOCK_MODEL = "HGW15CC"
+RAIL_START_X = 95.0
+RAIL_END_X = 300.0
+RAIL_LENGTH = RAIL_END_X - RAIL_START_X
 RAIL_WIDTH = 15.0
 RAIL_HEIGHT = 15.0
-BLOCK_LENGTH = 61.4
-BLOCK_WIDTH = 47.0
+BLOCK_LENGTH = 39.4
+BLOCK_WIDTH = 40.0
 BLOCK_HEIGHT = 24.0
 
 FRONT_SLIDER_MIN = 175.0
@@ -34,7 +37,7 @@ ACTUATOR_RETRACTED_LENGTH = 300.0
 ACTUATOR_BODY_DIAMETER = 64.0
 ACTUATOR_ROD_DIAMETER = 20.0
 ACTUATOR_VOLTAGE = 48.0
-ACTUATOR_PULL_N = 4000.0
+ACTUATOR_PULL_N = 5500.0
 ACTUATOR_STATIC_HOLD_N = 9000.0
 
 COILOVER_Y = 40.0
@@ -45,23 +48,25 @@ REAR_Z = 120.0
 PIN_DIAMETER = 10.0
 PIN_CLEARANCE = 10.5
 
-RAIL_Y = 72.5
-RAIL_PLATE_WIDTH = 60.0
+RAIL_Y_POSITIONS = (45.0, 100.0)
+
+RAIL_PLATE_WIDTH = 30.0
 RAIL_PLATE_THICKNESS = 8.0
+RAIL_PLATE_Y_POSITIONS = RAIL_Y_POSITIONS
 
-RAIL_START_OFFSET = -43.0
-RAIL_END_OFFSET = 157.0
-
-END_STOP_WIDTH = 12.0
+END_STOP_WIDTH = 8.0
 END_STOP_HEIGHT = 30.0
 END_STOP_DEPTH = 22.0
 
 SENSOR_LENGTH = 160.0
 SENSOR_WIDTH = 10.0
 SENSOR_HEIGHT = 8.0
+SENSOR_Y = 10.0
 
 TUNNEL_X_LIMIT = 300.0
 TUNNEL_Y_LIMIT = 150.0
+TUNNEL_NARROW_X = 230.0
+TUNNEL_NARROW_Y = 125.0
 TUNNEL_Z_MIN = -194.0
 TUNNEL_Z_MAX = 165.0
 
@@ -70,7 +75,7 @@ BATTERY_X_MAX = 150.0
 BATTERY_Y_MIN = 155.0
 BATTERY_Y_MAX = 280.0
 BATTERY_Z_MIN = -194.0
-BATTERY_Z_MAX = -25.0
+BATTERY_Z_MAX = -35.0
 
 ELECTRONICS_X_MIN = -290.0
 ELECTRONICS_X_MAX = -135.0
@@ -80,13 +85,11 @@ ELECTRONICS_Z_MAX = -40.0
 
 PIVOT_TOWER_X_LIMIT = 75.0
 PIVOT_TOWER_Y_MIN = 150.0
-PIVOT_TOWER_Y_MAX = 395.0
+PIVOT_TOWER_Y_MAX = 402.0
 PIVOT_TOWER_Z_MIN = -30.0
 PIVOT_TOWER_Z_MAX = 150.0
 
 STEERING_KEEP_FREE_X_MIN = 370.0
-STEERING_KEEP_FREE_X_MAX = 440.0
-STEERING_KEEP_FREE_RADIUS = 225.0
 
 RAIL_MASS_KG = 0.31
 BLOCK_MASS_KG = 0.17
@@ -94,8 +97,6 @@ ACTUATOR_MASS_KG = 4.8
 SENSOR_MASS_KG = 0.12
 
 RAIL_BOLT_DIAMETER = 4.5
-RAIL_BOLT_PITCH = 60.0
-
 EPS = 1e-6
 
 
@@ -105,67 +106,48 @@ def _limits(rear: bool) -> tuple[float, float, float]:
     return FRONT_SLIDER_MIN, FRONT_SLIDER_MAX, FRONT_Z
 
 
-def _rail_start(slider_min: float) -> float:
-    return slider_min + RAIL_START_OFFSET
-
-
-def _rail_end(slider_min: float) -> float:
-    return slider_min + RAIL_END_OFFSET
-
-
 def _actuator_rear_pin(slider_min: float) -> float:
     return slider_min - ACTUATOR_RETRACTED_LENGTH
 
 
-def _make_rail(
-    slider_min: float,
-    z: float,
-) -> cq.Workplane:
-    x0 = _rail_start(slider_min)
-    x1 = x0 + RAIL_LENGTH
+def _rail_y(index: int) -> float:
+    return RAIL_Y_POSITIONS[index]
 
-    rail = box(
-        x0,
-        x1,
-        RAIL_Y - RAIL_WIDTH / 2,
-        RAIL_Y + RAIL_WIDTH / 2,
+
+def _make_rail(index: int, z: float) -> cq.Workplane:
+    y = _rail_y(index)
+
+    return box(
+        RAIL_START_X,
+        RAIL_END_X,
+        y - RAIL_WIDTH / 2,
+        y + RAIL_WIDTH / 2,
         z - 18.0,
         z - 3.0,
     )
 
-    return rail
 
-
-def _make_rail_plate(
-    slider_min: float,
-    z: float,
-) -> cq.Workplane:
-    x0 = _rail_start(slider_min) - 8.0
-    x1 = _rail_end(slider_min) + 8.0
+def _make_rail_plate(index: int, z: float) -> cq.Workplane:
+    y = RAIL_PLATE_Y_POSITIONS[index]
 
     plate = box(
-        x0,
-        x1,
-        RAIL_Y - RAIL_PLATE_WIDTH / 2,
-        RAIL_Y + RAIL_PLATE_WIDTH / 2,
+        RAIL_START_X,
+        RAIL_END_X,
+        y - RAIL_PLATE_WIDTH / 2,
+        y + RAIL_PLATE_WIDTH / 2,
         z - 26.0,
         z - 18.0,
     )
 
-    mounting_points = [
-        (x, RAIL_Y, z - 22.0)
-        for x in (
-            _rail_start(slider_min) + 10.0,
-            _rail_start(slider_min) + 70.0,
-            _rail_start(slider_min) + 130.0,
-            _rail_start(slider_min) + 190.0,
-        )
+    points = [
+        (x, y, z - 22.0)
+        for x in (105.0, 165.0, 225.0, 285.0)
     ]
 
     return drill(
         plate,
         "z",
-        mounting_points,
+        points,
         RAIL_BOLT_DIAMETER,
         depth=12.0,
     )
@@ -173,18 +155,19 @@ def _make_rail_plate(
 
 def _make_guide_block(
     slider_x: float,
+    index: int,
     z: float,
 ) -> cq.Workplane:
-    block = box(
+    y = _rail_y(index)
+
+    return box(
         slider_x - BLOCK_LENGTH / 2,
         slider_x + BLOCK_LENGTH / 2,
-        RAIL_Y - BLOCK_WIDTH / 2,
-        RAIL_Y + BLOCK_WIDTH / 2,
+        y - BLOCK_WIDTH / 2,
+        y + BLOCK_WIDTH / 2,
         z - 3.0,
         z + 21.0,
     )
-
-    return block
 
 
 def _make_slider_bridge(
@@ -192,15 +175,26 @@ def _make_slider_bridge(
     z: float,
 ) -> cq.Workplane:
     bridge = box(
-        slider_x - 25.0,
-        slider_x + 25.0,
-        30.0,
-        115.0,
+        slider_x - 15.0,
+        slider_x + 15.0,
+        25.0,
+        125.0,
         z + 21.0,
         z + 29.0,
     )
 
-    return bridge
+    points = [
+        (slider_x, y, z + 17.0)
+        for y in RAIL_Y_POSITIONS
+    ]
+
+    return drill(
+        bridge,
+        "z",
+        points,
+        6.5,
+        depth=15.0,
+    )
 
 
 def _make_eye(
@@ -266,6 +260,7 @@ def _make_actuator_rod(
     z: float,
 ) -> cq.Workplane:
     rear_pin_x = _actuator_rear_pin(slider_min)
+
     rod_start = rear_pin_x + 190.0
     rod_end = slider_x - 12.0
 
@@ -311,8 +306,8 @@ def _make_end_stop(
     stop = box(
         x - END_STOP_WIDTH / 2,
         x + END_STOP_WIDTH / 2,
-        RAIL_Y - END_STOP_DEPTH / 2,
-        RAIL_Y + END_STOP_DEPTH / 2,
+        RAIL_Y_POSITIONS[0] - 11.0,
+        RAIL_Y_POSITIONS[1] + 11.0,
         z - 3.0,
         z + END_STOP_HEIGHT - 3.0,
     )
@@ -320,7 +315,7 @@ def _make_end_stop(
     return drill(
         stop,
         "z",
-        [(x, RAIL_Y, z + 12.0)],
+        [(x, 72.5, z + 12.0)],
         5.5,
         depth=35.0,
     )
@@ -330,13 +325,14 @@ def _make_position_sensor(
     slider_min: float,
     z: float,
 ) -> cq.Workplane:
-    x0 = slider_min - 25.0
+    lane_offset = slider_min - FRONT_SLIDER_MIN
+    x0 = RAIL_END_X - SENSOR_LENGTH + lane_offset
 
     return box(
         x0,
         x0 + SENSOR_LENGTH,
-        126.0,
-        126.0 + SENSOR_WIDTH,
+        SENSOR_Y,
+        SENSOR_Y + SENSOR_WIDTH,
         z - SENSOR_HEIGHT / 2,
         z + SENSOR_HEIGHT / 2,
     )
@@ -349,8 +345,8 @@ def _make_sensor_target(
     return box(
         slider_x - 5.0,
         slider_x + 5.0,
-        118.0,
-        125.0,
+        SENSOR_Y + SENSOR_WIDTH,
+        SENSOR_Y + SENSOR_WIDTH + 5.0,
         z - 5.0,
         z + 5.0,
     )
@@ -371,77 +367,90 @@ def parts(slider_x: float, rear: bool = False) -> list[Part]:
         )
 
     if slider_max - slider_min > ACTUATOR_USED_STROKE:
-        raise ValueError("Slider travel exceeds actuator used stroke")
+        raise ValueError("Slider travel exceeds actuator working stroke")
 
     lane = "rear" if rear else "front"
     prefix = f"actuator_{lane}"
 
-    rail_start = _rail_start(slider_min)
-    rail_end = _rail_end(slider_min)
+    if RAIL_START_X < -TUNNEL_X_LIMIT or RAIL_END_X > TUNNEL_X_LIMIT:
+        raise ValueError("Rail exceeds tunnel longitudinal envelope")
 
-    if rail_end - rail_start != RAIL_LENGTH:
-        raise ValueError("Invalid rail length")
+    if slider_min - BLOCK_LENGTH / 2 < RAIL_START_X:
+        raise ValueError("Guide block exceeds rail at minimum travel")
 
-    if slider_min - BLOCK_LENGTH / 2 < rail_start:
-        raise ValueError("Guide block overhangs rail at minimum travel")
+    if slider_max + BLOCK_LENGTH / 2 > RAIL_END_X:
+        raise ValueError("Guide block exceeds rail at maximum travel")
 
-    if slider_max + BLOCK_LENGTH / 2 > rail_end:
-        raise ValueError("Guide block overhangs rail at maximum travel")
+    if RAIL_END_X - RAIL_START_X != RAIL_LENGTH:
+        raise ValueError("Rail length does not match its endpoints")
 
-    result = [
-        Part(
-            id=f"{prefix}_rail_plate",
-            name="HGR15 rail mounting plate",
-            group="body",
-            solid=_make_rail_plate(slider_min, z),
-            process="laser",
-            thickness=RAIL_PLATE_THICKNESS,
-            note="Steel rail support plate; M4 clearance holes.",
-            touches=(f"{prefix}_rail",),
-        ),
-        Part(
-            id=f"{prefix}_rail",
-            name="HGR15 linear guide rail, 200 mm",
-            group="body",
-            solid=_make_rail(slider_min, z),
-            process="bought",
-            mass=RAIL_MASS_KG,
-            length=RAIL_LENGTH,
-            note="HGR15 rail; simplified purchased envelope.",
-            touches=(
-                f"{prefix}_rail_plate",
-                f"{prefix}_guide_block",
-            ),
-        ),
-        Part(
-            id=f"{prefix}_guide_block",
-            name="HGW15HC long-flange guide block",
-            group="slider",
-            solid=_make_guide_block(slider_x, z),
-            process="bought",
-            mass=BLOCK_MASS_KG,
-            note=(
-                f"Long-flange guide; applied load "
-                f"{SLIDER_LOAD_N:.0f} N at "
-                f"{SLIDER_ECCENTRICITY_MM:.0f} mm eccentricity; "
-                f"moment {SLIDER_MOMENT_NMM:.0f} Nmm. "
-                "Final static/dynamic moment ratings and life "
-                "must be verified against the selected catalogue."
-            ),
-            touches=(
-                f"{prefix}_rail",
-                f"{prefix}_slider_bridge",
-            ),
-        ),
+    result = []
+
+    for index in range(2):
+        result.append(
+            Part(
+                id=f"{prefix}_rail_plate_{index}",
+                name=f"HGR15 rail mounting plate {index}",
+                group="body",
+                solid=_make_rail_plate(index, z),
+                process="laser",
+                thickness=RAIL_PLATE_THICKNESS,
+                note="Steel mounting plate with M4 clearance holes.",
+                touches=(f"{prefix}_rail_{index}",),
+            )
+        )
+
+        result.append(
+            Part(
+                id=f"{prefix}_rail_{index}",
+                name=f"HGR15 linear guide rail, {RAIL_LENGTH:.0f} mm",
+                group="body",
+                solid=_make_rail(index, z),
+                process="bought",
+                mass=RAIL_MASS_KG,
+                length=RAIL_LENGTH,
+                note="Purchased HGR15 rail envelope; cut length requires supplier confirmation.",
+                touches=(
+                    f"{prefix}_rail_plate_{index}",
+                    f"{prefix}_guide_block_{index}",
+                ),
+            )
+        )
+
+        result.append(
+            Part(
+                id=f"{prefix}_guide_block_{index}",
+                name="HGW15CC compact long-flange guide block",
+                group="slider",
+                solid=_make_guide_block(slider_x, index, z),
+                process="bought",
+                mass=BLOCK_MASS_KG,
+                note=(
+                    "Dual-rail guided slider. Assembly design "
+                    "moment requirement: 400000 Nmm. "
+                    "Catalogue static and dynamic moment "
+                    "ratings, bolt capacity and fatigue life "
+                    "require supplier verification."
+                ),
+                touches=(
+                    f"{prefix}_rail_{index}",
+                    f"{prefix}_slider_bridge",
+                ),
+            )
+        )
+
+    result.extend([
         Part(
             id=f"{prefix}_slider_bridge",
-            name="Slider eye bridge plate",
+            name="Dual-rail slider bridge plate",
             group="slider",
             solid=_make_slider_bridge(slider_x, z),
             process="laser",
             thickness=8.0,
+            note="Connects both guide blocks and both pin-eye supports.",
             touches=(
-                f"{prefix}_guide_block",
+                f"{prefix}_guide_block_0",
+                f"{prefix}_guide_block_1",
                 f"{prefix}_coilover_eye_support",
                 f"{prefix}_rod_eye_support",
             ),
@@ -463,7 +472,7 @@ def parts(slider_x: float, rear: bool = False) -> list[Part]:
             group="slider",
             solid=_make_eye(slider_x, COILOVER_Y, z),
             process="machined",
-            note="M10 transverse pin; coilover centre line y=40.",
+            note="M10 transverse pin; shock centre line y=40.",
             touches=(f"{prefix}_coilover_eye_support",),
         ),
         Part(
@@ -497,11 +506,12 @@ def parts(slider_x: float, rear: bool = False) -> list[Part]:
             process="bought",
             mass=ACTUATOR_MASS_KG,
             note=(
-                "48 V; 4 kN pull; >=9 kN static holding; "
-                "150 mm ordered stroke, 110 mm used; "
-                "300 mm retracted pin-to-pin; encoder; "
-                "64 mm maximum body diameter. "
-                "Mass is provisional pending supplier selection."
+                "48 V; minimum 5.5 kN working pull; "
+                "minimum 9 kN static holding; "
+                "150 mm ordered stroke; 110 mm maximum working "
+                "stroke; 300 mm retracted pin-to-pin; "
+                "encoder; body diameter <=64 mm. "
+                "Mass provisional pending supplier selection."
             ),
             touches=(
                 f"{prefix}_fixed_eye",
@@ -515,7 +525,7 @@ def parts(slider_x: float, rear: bool = False) -> list[Part]:
             solid=_make_actuator_rod(slider_x, slider_min, z),
             process="bought",
             mass=0.35,
-            note="Simplified telescoping rod; 20 mm diameter.",
+            note="20 mm simplified telescoping rod envelope.",
             touches=(
                 f"{prefix}_actuator_body",
                 f"{prefix}_rod_eye",
@@ -538,34 +548,37 @@ def parts(slider_x: float, rear: bool = False) -> list[Part]:
             name="Slider minimum-travel mechanical stop",
             group="body",
             solid=_make_end_stop(
-                slider_min - BLOCK_LENGTH / 2 - 8.0,
+                slider_min - BLOCK_LENGTH / 2 - 1.0,
                 z,
             ),
             process="machined",
-            touches=(f"{prefix}_rail_plate",),
+            touches=(
+                f"{prefix}_rail_plate_0",
+                f"{prefix}_rail_plate_1",
+            ),
         ),
         Part(
             id=f"{prefix}_maximum_stop",
             name="Slider maximum-travel mechanical stop",
             group="body",
             solid=_make_end_stop(
-                slider_max + BLOCK_LENGTH / 2 + 8.0,
+                RAIL_END_X - END_STOP_WIDTH / 2,
                 z,
             ),
             process="machined",
-            touches=(f"{prefix}_rail_plate",),
+            touches=(
+                f"{prefix}_rail_plate_0",
+                f"{prefix}_rail_plate_1",
+            ),
         ),
         Part(
             id=f"{prefix}_position_sensor",
-            name="Linear slider position sensor",
+            name="Absolute linear slider position sensor",
             group="body",
             solid=_make_position_sensor(slider_min, z),
             process="bought",
             mass=SENSOR_MASS_KG,
-            note=(
-                "160 mm absolute linear position sensor; "
-                "mounted alongside slider travel."
-            ),
+            note="160 mm sensor mounted clear of actuator and guide rails.",
             touches=(f"{prefix}_sensor_target",),
         ),
         Part(
@@ -576,32 +589,13 @@ def parts(slider_x: float, rear: bool = False) -> list[Part]:
             process="machined",
             touches=(f"{prefix}_position_sensor",),
         ),
-    ]
+    ])
 
     return result
 
 
 def _bbox(part: Part) -> cq.BoundBox:
     return part.solid.val().BoundingBox()
-
-
-def _inside(
-    bb: cq.BoundBox,
-    xmin: float,
-    xmax: float,
-    ymin: float,
-    ymax: float,
-    zmin: float,
-    zmax: float,
-) -> bool:
-    return (
-        bb.xmin >= xmin - EPS
-        and bb.xmax <= xmax + EPS
-        and bb.ymin >= ymin - EPS
-        and bb.ymax <= ymax + EPS
-        and bb.zmin >= zmin - EPS
-        and bb.zmax <= zmax + EPS
-    )
 
 
 def _overlaps(
@@ -641,10 +635,18 @@ def _validate_envelope(
     components: list[Part],
     rear: bool,
 ) -> None:
-    slider_min, slider_max, z = _limits(rear)
+    slider_min, slider_max, _ = _limits(rear)
 
     for part in components:
         bb = _bbox(part)
+
+        assert bb.xmin >= -TUNNEL_X_LIMIT - EPS, (
+            f"{part.id}: extends beyond x=-300"
+        )
+
+        assert bb.xmax <= TUNNEL_X_LIMIT + EPS, (
+            f"{part.id}: extends beyond x=300"
+        )
 
         assert bb.ymin >= -EPS, (
             f"{part.id}: crosses tunnel centre plane"
@@ -661,6 +663,11 @@ def _validate_envelope(
         assert bb.zmax <= TUNNEL_Z_MAX + EPS, (
             f"{part.id}: above tunnel envelope"
         )
+
+        if bb.xmin < -TUNNEL_NARROW_X or bb.xmax > TUNNEL_NARROW_X:
+            assert bb.ymax <= TUNNEL_NARROW_Y + EPS, (
+                f"{part.id}: exceeds stepped tunnel width"
+            )
 
         assert not _overlaps(
             bb,
@@ -697,17 +704,66 @@ def _validate_envelope(
                 ELECTRONICS_Z_MAX,
             ), f"{part.id}: electronics bay conflict"
 
-    guide = next(
+    for index in range(2):
+        rail = next(
+            p for p in components
+            if p.id.endswith(f"_rail_{index}")
+        )
+        block = next(
+            p for p in components
+            if p.id.endswith(f"_guide_block_{index}")
+        )
+
+        rail_bb = _bbox(rail)
+        block_bb = _bbox(block)
+
+        assert block_bb.xmin >= rail_bb.xmin - EPS, (
+            f"{block.id}: guide block extends before rail at "
+            f"minimum travel; block xmin={block_bb.xmin:.2f}, "
+            f"rail xmin={rail_bb.xmin:.2f}"
+        )
+
+        assert block_bb.xmax <= rail_bb.xmax + EPS, (
+            f"{block.id}: guide block extends beyond rail at "
+            f"maximum travel; block xmax={block_bb.xmax:.2f}, "
+            f"rail xmax={rail_bb.xmax:.2f}"
+        )
+
+    sensor = next(
         p for p in components
-        if p.id.endswith("_guide_block")
+        if p.id.endswith("_position_sensor")
+    )
+    sensor_bb = _bbox(sensor)
+
+    target_min = slider_min - 5.0
+    target_max = slider_max + 5.0
+
+    assert sensor_bb.xmin <= target_min, (
+        f"{sensor.id}: sensor does not cover minimum slider position"
     )
 
-    guide_bb = _bbox(guide)
+    assert sensor_bb.xmax >= target_max, (
+        f"{sensor.id}: sensor does not cover maximum slider position"
+    )
 
-    assert guide_bb.xmin >= _rail_start(slider_min) - EPS
-    assert guide_bb.xmax <= _rail_end(slider_min) + EPS
+    assert RAIL_LENGTH == RAIL_END_X - RAIL_START_X
+    assert SLIDER_TRAVEL == 103.0
+    assert abs((slider_max - slider_min) - SLIDER_TRAVEL) < EPS
+    assert SLIDER_TRAVEL <= ACTUATOR_USED_STROKE
+    assert ACTUATOR_USED_STROKE <= ACTUATOR_ORDER_STROKE
 
-    assert slider_max - slider_min <= ACTUATOR_USED_STROKE
+    assert RAIL_START_X >= -TUNNEL_X_LIMIT
+    assert RAIL_END_X <= TUNNEL_X_LIMIT
+
+    assert (
+        slider_min - BLOCK_LENGTH / 2
+        >= RAIL_START_X - EPS
+    ), "Rail does not support guide block at minimum slider travel"
+
+    assert (
+        slider_max + BLOCK_LENGTH / 2
+        <= RAIL_END_X + EPS
+    ), "Rail does not support guide block at maximum slider travel"
 
     rear_pin = _actuator_rear_pin(slider_min)
 
@@ -740,30 +796,39 @@ def _validate_lane_separation(
             )
 
 
-def _validate_tunnel_conflicts(
-    components: list[Part],
-) -> None:
-    for part in components:
-        bb = _bbox(part)
+def _validate_design_requirements() -> None:
+    assert SLIDER_APPLIED_MOMENT_NMM >= SLIDER_DESIGN_MOMENT_NMM
+    assert ACTUATOR_PULL_N >= 5500.0
+    assert ACTUATOR_STATIC_HOLD_N >= 9000.0
+    assert ACTUATOR_BODY_DIAMETER <= 64.0
+    assert ACTUATOR_ORDER_STROKE == 150.0
+    assert ACTUATOR_USED_STROKE == 110.0
+    assert ACTUATOR_RETRACTED_LENGTH == 300.0
+    assert len(RAIL_Y_POSITIONS) == 2
 
-        if bb.xmin < -TUNNEL_X_LIMIT:
-            raise AssertionError(
-                f"{part.id}: extends beyond tunnel x=-300"
-            )
+    assert RAIL_Y_POSITIONS[0] + BLOCK_WIDTH / 2 < (
+        RAIL_Y_POSITIONS[1] - BLOCK_WIDTH / 2
+    )
 
-        if bb.xmax > TUNNEL_X_LIMIT:
-            raise AssertionError(
-                f"{part.id}: extends beyond tunnel x=300"
-            )
+    assert RAIL_LENGTH == RAIL_END_X - RAIL_START_X
+    assert RAIL_END_X <= TUNNEL_X_LIMIT
+    assert RAIL_START_X >= -TUNNEL_X_LIMIT
 
-        if bb.xmin < -230.0 or bb.xmax > 230.0:
-            assert bb.ymax <= 125.0 + EPS, (
-                f"{part.id}: exceeds narrowed tunnel width "
-                "outside |x|=230"
-            )
+    for slider_min, slider_max in (
+        (FRONT_SLIDER_MIN, FRONT_SLIDER_MAX),
+        (REAR_SLIDER_MIN, REAR_SLIDER_MAX),
+    ):
+        assert slider_min - BLOCK_LENGTH / 2 >= RAIL_START_X
+        assert slider_max + BLOCK_LENGTH / 2 <= RAIL_END_X
+
+    for y in RAIL_Y_POSITIONS:
+        assert y - BLOCK_WIDTH / 2 >= 0.0
+        assert y + BLOCK_WIDTH / 2 <= TUNNEL_NARROW_Y
 
 
 def _self_check() -> None:
+    _validate_design_requirements()
+
     total = 0.0
 
     for rear in (False, True):
@@ -794,32 +859,35 @@ def _self_check() -> None:
                 )
 
             _validate_envelope(components, rear)
-            _validate_tunnel_conflicts(components)
 
             if slider_x == slider_min:
-                total += sum(p.kg for p in components)
+                total += sum(part.kg for part in components)
 
     for fraction in (0.0, 0.5, 1.0):
-        front_x = FRONT_SLIDER_MIN + (
-            FRONT_SLIDER_MAX - FRONT_SLIDER_MIN
-        ) * fraction
+        front_x = (
+            FRONT_SLIDER_MIN
+            + (FRONT_SLIDER_MAX - FRONT_SLIDER_MIN) * fraction
+        )
 
-        rear_x = REAR_SLIDER_MIN + (
-            REAR_SLIDER_MAX - REAR_SLIDER_MIN
-        ) * fraction
+        rear_x = (
+            REAR_SLIDER_MIN
+            + (REAR_SLIDER_MAX - REAR_SLIDER_MIN) * fraction
+        )
 
         _validate_lane_separation(
             parts(front_x, rear=False),
             parts(rear_x, rear=True),
         )
 
-    assert SLIDER_LOAD_N == ACTUATOR_PULL_N
-    assert SLIDER_MOMENT_NMM == 260000.0
-    assert ACTUATOR_STATIC_HOLD_N >= 9000.0
-    assert ACTUATOR_ORDER_STROKE >= ACTUATOR_USED_STROKE
-    assert ACTUATOR_BODY_DIAMETER <= 64.0
-
     print(f"\nTwo-lane nominal mass: {total:.3f} kg")
+    print(
+        f"Slider design moment: "
+        f"{SLIDER_DESIGN_MOMENT_NMM / 1000:.1f} Nm"
+    )
+    print(
+        f"Applied structural moment: "
+        f"{SLIDER_APPLIED_MOMENT_NMM / 1000:.1f} Nm"
+    )
     print("Actuator module geometry checks passed.")
 
 

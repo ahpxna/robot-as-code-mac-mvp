@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import math
@@ -20,8 +19,6 @@ WHEEL_OFFSET_Z = -265.0
 
 WHEEL_RADIUS = 205.0
 WHEEL_WIDTH = 110.0
-TRACK = 680.0
-WHEELBASE_MID = 880.0
 
 LEG_MIN = -210.0
 LEG_MAX = 210.0
@@ -46,8 +43,6 @@ BLUE = (0.10, 0.32, 0.78)
 ORANGE = (0.96, 0.36, 0.07)
 RED = (0.88, 0.08, 0.08)
 YELLOW = (0.96, 0.72, 0.08)
-GREEN = (0.15, 0.54, 0.20)
-GLASS = (0.12, 0.23, 0.32)
 GROUND = (0.45, 0.38, 0.28)
 
 CORNERS = (
@@ -79,8 +74,10 @@ def rod(a, b, radius):
     start = cq.Vector(*a)
     end = cq.Vector(*b)
     direction = end - start
+
     if direction.Length < 1e-8:
         raise ValueError("Rod endpoints coincide")
+
     solid = cq.Solid.makeCylinder(
         radius,
         direction.Length,
@@ -117,35 +114,28 @@ def square_tube(length, width, height, wall, center):
     return outer.cut(inner)
 
 
-def sphere(radius, center):
-    return cq.Workplane("XY").sphere(radius).translate(center)
-
-
 def add(parts, name, shape, color):
     solids = shape.solids().vals()
+
     if not solids:
         raise ValueError(f"{name}: no solids")
+
     for solid in solids:
         if not solid.isValid():
             raise ValueError(f"{name}: invalid solid")
+
     parts.append((name, shape, color))
 
 
 def fuse(shapes):
     if not shapes:
         raise ValueError("Empty fusion")
+
     result = shapes[0]
+
     for shape in shapes[1:]:
         result = result.union(shape)
-    return result
 
-
-def transform(shape, sx=1, sy=1):
-    result = shape
-    if sx < 0:
-        result = result.mirror("YZ", union=False)
-    if sy < 0:
-        result = result.mirror("XZ", union=False)
     return result
 
 
@@ -157,12 +147,14 @@ def corner_pose(leg, sx, sy):
     q = math.asin(leg / ARM_LENGTH)
     px = sx * PIVOT_X
     py = sy * PIVOT_Y
+
     outer_x = sx * (
         PIVOT_X + ARM_LENGTH * math.cos(q)
     )
     outer_z = leg
     wheel_x = outer_x + sx * STEER_OFFSET_X
     wheel_z = outer_z + WHEEL_OFFSET_Z
+
     return q, px, py, outer_x, outer_z, wheel_x, wheel_z
 
 
@@ -181,15 +173,19 @@ def beam_between(a, b, width, depth):
     va = cq.Vector(*a)
     vb = cq.Vector(*b)
     delta = vb - va
+
     midpoint = (va + vb) * 0.5
-    length = delta.Length
     direction = delta.normalized()
+
     z_axis = cq.Vector(0, 0, 1)
     rotation_axis = z_axis.cross(direction)
+
     angle = math.degrees(
         math.acos(max(-1, min(1, z_axis.dot(direction))))
     )
-    result = box(width, depth, length)
+
+    result = box(width, depth, delta.Length)
+
     if rotation_axis.Length > 1e-8:
         result = result.rotate(
             (0, 0, 0),
@@ -200,6 +196,7 @@ def beam_between(a, b, width, depth):
         result = result.rotate(
             (0, 0, 0), (1, 0, 0), 180
         )
+
     return result.translate(midpoint.toTuple())
 
 
@@ -211,6 +208,7 @@ def helix_spring(a, b, coil_radius=24, wire_radius=4, turns=7):
     direction = delta.normalized()
 
     reference = cq.Vector(0, 1, 0)
+
     if abs(direction.dot(reference)) > 0.95:
         reference = cq.Vector(1, 0, 0)
 
@@ -219,19 +217,22 @@ def helix_spring(a, b, coil_radius=24, wire_radius=4, turns=7):
 
     points = []
     samples = turns * 16 + 1
+
     for i in range(samples):
         t = i / (samples - 1)
         angle = 2 * math.pi * turns * t
-        p = (
+
+        point = (
             start
             + direction * (length * t)
             + u * (coil_radius * math.cos(angle))
             + v * (coil_radius * math.sin(angle))
         )
-        points.append(p)
+        points.append(point)
 
     edge = cq.Edge.makeSpline(points)
     path = cq.Wire.assembleEdges([edge])
+
     section = cq.Workplane(
         cq.Plane(origin=points[0], normal=direction)
     ).circle(wire_radius)
@@ -501,24 +502,15 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
         (ox, arm_y, oz),
         54, 85,
     )
+
     upper = beam_between(
         (px, arm_y, UPPER_PIVOT_Z),
         (ox, arm_y, oz + UPPER_PIVOT_Z),
         46, 70,
     )
 
-    add(
-        parts,
-        f"{label}_lower_arm",
-        lower,
-        BLUE,
-    )
-    add(
-        parts,
-        f"{label}_upper_arm",
-        upper,
-        BLUE,
-    )
+    add(parts, f"{label}_lower_arm", lower, BLUE)
+    add(parts, f"{label}_upper_arm", upper, BLUE)
 
     for name, point in (
         ("lower_inner", pivot_lower),
@@ -529,27 +521,16 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
         add(
             parts,
             f"{label}_{name}_pin",
-            cylinder(
-                17, 112, point, (0, 1, 0)
-            ),
+            cylinder(17, 112, point, (0, 1, 0)),
             STEEL,
         )
 
     housing = box(
         90, 100, 160,
-        (
-            ox + sx * 35,
-            py,
-            oz + 50,
-        ),
+        (ox + sx * 35, py, oz + 50),
     )
 
-    add(
-        parts,
-        f"{label}_steering_housing",
-        housing,
-        WHITE,
-    )
+    add(parts, f"{label}_steering_housing", housing, WHITE)
 
     steer_x = ox + sx * STEER_OFFSET_X
 
@@ -596,15 +577,9 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
 
     wheel_center = (wx, py, wz)
 
-    fork_center = (
-        wx - sx * 30,
-        py,
-        wz + 135,
-    )
-
     fork = box(
         35, 20, 270,
-        fork_center,
+        (wx - sx * 30, py, wz + 135),
     )
 
     fork = fork.union(
@@ -627,12 +602,7 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
         steer_angle,
     )
 
-    add(
-        parts,
-        f"{label}_steering_fork",
-        fork,
-        WHITE,
-    )
+    add(parts, f"{label}_steering_fork", fork, WHITE)
 
     tyre = ring(
         WHEEL_RADIUS, 108, WHEEL_WIDTH,
@@ -640,14 +610,10 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
         (0, 1, 0),
     )
 
-    tyre = oriented_wheel(
-        tyre, wheel_center, steer_angle
-    )
-
     add(
         parts,
         f"{label}_tyre",
-        tyre,
+        oriented_wheel(tyre, wheel_center, steer_angle),
         TYRE,
     )
 
@@ -660,9 +626,7 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
     add(
         parts,
         f"{label}_wheel_rim",
-        oriented_wheel(
-            rim, wheel_center, steer_angle
-        ),
+        oriented_wheel(rim, wheel_center, steer_angle),
         STEEL,
     )
 
@@ -675,13 +639,12 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
     add(
         parts,
         f"{label}_wheel_hub",
-        oriented_wheel(
-            hub, wheel_center, steer_angle
-        ),
+        oriented_wheel(hub, wheel_center, steer_angle),
         DARK,
     )
 
     lugs = []
+
     for i in range(24):
         angle = 2 * math.pi * i / 24
         cx = WHEEL_RADIUS * math.sin(angle)
@@ -691,19 +654,20 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
             33, 108, 12,
             (cx, 0, cz),
         )
+
         lug = lug.rotate(
             (cx, 0, cz),
             (cx, 1, cz),
             math.degrees(angle),
         )
+
         lugs.append(lug)
 
-    lug_shape = fuse(lugs)
     add(
         parts,
         f"{label}_tyre_lugs",
         oriented_wheel(
-            lug_shape, wheel_center, steer_angle
+            fuse(lugs), wheel_center, steer_angle
         ),
         TYRE,
     )
@@ -722,14 +686,10 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
         steer_angle,
     )
 
-    add(
-        parts,
-        f"{label}_drive_motor",
-        drive_motor,
-        BLACK,
-    )
+    add(parts, f"{label}_drive_motor", drive_motor, BLACK)
 
     brake_y = py - sy * 195
+
     brake = cylinder(
         58, 35,
         (wx, brake_y, wz),
@@ -742,29 +702,16 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
         steer_angle,
     )
 
-    add(
-        parts,
-        f"{label}_fail_safe_brake",
-        brake,
-        DARK,
-    )
-
-    shaft_end_y = sy * 20
-    shaft_start_y = py
+    add(parts, f"{label}_fail_safe_brake", brake, DARK)
 
     shaft = hollow_rod(
-        (px, shaft_start_y, 0),
-        (px, shaft_end_y, 0),
+        (px, py, 0),
+        (px, sy * 20, 0),
         TORQUE_OUTER_RADIUS,
         TORQUE_INNER_RADIUS,
     )
 
-    add(
-        parts,
-        f"{label}_torque_shaft",
-        shaft,
-        STEEL,
-    )
+    add(parts, f"{label}_torque_shaft", shaft, STEEL)
 
     lane_y = sy * 40
 
@@ -801,25 +748,20 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
     add(
         parts,
         f"{label}_lever_eye",
-        cylinder(
-            14, 28, lever_end, (0, 1, 0)
-        ),
+        cylinder(14, 28, lever_end, (0, 1, 0)),
         STEEL,
     )
 
     fraction = (
         (leg - LEG_MIN) / (LEG_MAX - LEG_MIN)
     )
+
     slider_x = (
-        slider_max
-        - fraction * (slider_max - slider_min)
+        slider_min
+        + fraction * (slider_max - slider_min)
     )
 
-    slider_eye = (
-        slider_x,
-        lane_y,
-        slider_z,
-    )
+    slider_eye = (slider_x, lane_y, slider_z)
 
     rail_center_x = (
         slider_min + slider_max
@@ -850,9 +792,7 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
     add(
         parts,
         f"{label}_slider_spring_eye",
-        cylinder(
-            12, 24, slider_eye, (0, 1, 0)
-        ),
+        cylinder(12, 24, slider_eye, (0, 1, 0)),
         STEEL,
     )
 
@@ -860,8 +800,8 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
     coil_end = cq.Vector(*slider_eye)
     coil_delta = coil_end - coil_start
     coil_length = coil_delta.Length
-
     coil_axis = coil_delta.normalized()
+
     shock_start = coil_start + coil_axis * 18
     shock_end = coil_end - coil_axis * 18
 
@@ -893,20 +833,13 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
         STEEL,
     )
 
-    spring_start = (
-        coil_start + coil_axis * 25
-    ).toTuple()
-    spring_end = (
-        coil_end - coil_axis * 25
-    ).toTuple()
-
     if coil_length > 70:
         add(
             parts,
             f"{label}_coilover_red_helix",
             helix_spring(
-                spring_start,
-                spring_end,
+                (coil_start + coil_axis * 25).toTuple(),
+                (coil_end - coil_axis * 25).toTuple(),
                 coil_radius=24,
                 wire_radius=3.5,
                 turns=7,
@@ -917,16 +850,8 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
     actuator_y = sy * 105
     fixed_x = slider_min - 300
 
-    actuator_fixed = (
-        fixed_x,
-        actuator_y,
-        slider_z,
-    )
-    actuator_moving = (
-        slider_x,
-        actuator_y,
-        slider_z,
-    )
+    actuator_fixed = (fixed_x, actuator_y, slider_z)
+    actuator_moving = (slider_x, actuator_y, slider_z)
 
     actuator_body_end = (
         fixed_x + 210,
@@ -937,11 +862,7 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
     add(
         parts,
         f"{label}_actuator_body",
-        rod(
-            actuator_fixed,
-            actuator_body_end,
-            30,
-        ),
+        rod(actuator_fixed, actuator_body_end, 30),
         ORANGE,
     )
 
@@ -949,11 +870,7 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
         parts,
         f"{label}_actuator_rod",
         rod(
-            (
-                fixed_x + 185,
-                actuator_y,
-                slider_z,
-            ),
+            (fixed_x + 185, actuator_y, slider_z),
             actuator_moving,
             13,
         ),
@@ -963,22 +880,14 @@ def make_corner(parts, label, sx, sy, leg, steer_angle):
     add(
         parts,
         f"{label}_actuator_fixed_eye",
-        cylinder(
-            16, 32,
-            actuator_fixed,
-            (0, 1, 0),
-        ),
+        cylinder(16, 32, actuator_fixed, (0, 1, 0)),
         STEEL,
     )
 
     add(
         parts,
         f"{label}_actuator_slider_eye",
-        cylinder(
-            16, 32,
-            actuator_moving,
-            (0, 1, 0),
-        ),
+        cylinder(16, 32, actuator_moving, (0, 1, 0)),
         STEEL,
     )
 
@@ -1018,6 +927,7 @@ def build(
     legs=(126, 126, 126, 126),
     steer=(0, 0, 0, 0),
 ) -> list[Part]:
+
     leg_values, steer_values = _validate_poses(
         legs, steer
     )
@@ -1078,10 +988,7 @@ def ground(legs) -> list[Part]:
             leg, sx, sy
         )
 
-        contact_z = (
-            wz + height - WHEEL_RADIUS
-        )
-
+        contact_z = wz + height - WHEEL_RADIUS
         block_height = 100 + contact_z
 
         add(
@@ -1119,6 +1026,7 @@ def _bbox_distance(a, b):
         a.zmin - b.zmax,
         b.zmin - a.zmax,
     )
+
     return math.sqrt(dx * dx + dy * dy + dz * dz)
 
 
@@ -1157,14 +1065,19 @@ def _clearance(parts):
 
     minimum = float("inf")
 
+    body_bounds = [
+        (solid, solid.BoundingBox())
+        for solid in body
+    ]
+
     for a in moving:
         ab = a.BoundingBox()
-        for b in body:
-            bb = b.BoundingBox()
-            lower_bound = _bbox_distance(ab, bb)
-            if lower_bound >= minimum:
+
+        for b, bb in body_bounds:
+            if _bbox_distance(ab, bb) >= minimum:
                 continue
-            distance = a.distToShape(b)[0]
+
+            distance = a.distance(b)
             minimum = min(minimum, distance)
 
     return minimum
@@ -1173,7 +1086,7 @@ def _clearance(parts):
 def _report(parts):
     count = 0
 
-    for name, shape, color in parts:
+    for name, shape, _ in parts:
         solids = shape.solids().vals()
 
         if not solids:
@@ -1181,9 +1094,7 @@ def _report(parts):
 
         for solid in solids:
             if not solid.isValid():
-                raise ValueError(
-                    f"Invalid solid: {name}"
-                )
+                raise ValueError(f"Invalid solid: {name}")
 
             bb = solid.BoundingBox()
 

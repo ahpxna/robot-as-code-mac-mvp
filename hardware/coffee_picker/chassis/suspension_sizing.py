@@ -1,10 +1,9 @@
-
 """Suspension sizing and specification checks for the terrain chassis."""
 
 import numpy as np
 
 
-# Geometry and design loads (SI units).
+# Physical constants and frozen geometry.
 G = 9.80665
 CORNERS = 4
 MASSES_KG = (140.0, 180.0, 230.0)
@@ -30,6 +29,14 @@ ACTIVE_TRAVEL_M = 0.300
 ACTIVE_MIN_M = -0.174
 ACTIVE_MAX_M = 0.126
 
+FRONT_PIVOT_X_M = 0.030
+REAR_PIVOT_X_M = -0.030
+FRONT_SLIDER_LOW_X_M = 0.278
+FRONT_SLIDER_HIGH_X_M = 0.175
+REAR_SLIDER_OFFSET_M = -0.060
+FRONT_SLIDER_Z_M = -0.120
+REAR_SLIDER_Z_M = 0.120
+
 DAMPING_RATIO = 0.60
 COMPRESSION_FRACTION = 0.40
 REBOUND_FRACTION = 0.60
@@ -42,7 +49,6 @@ COG_HEIGHT_LIMIT_M = 0.300
 
 DROP_M = 0.100
 BUMP_ACCEL_G = 2.0
-BUMP_STATIC_FRACTION = 0.50
 BUMP_STOP_STROKE_M = 0.020
 BUMP_STOP_ENERGY_MARGIN = 1.50
 
@@ -57,44 +63,95 @@ ACTUATOR_EYE_Y_M = 0.105
 SLIDER_OFFSET_M = ACTUATOR_EYE_Y_M - SLIDER_EYE_Y_M
 RAIL_SIZE_MM = 15
 
-# The specification does not define these catalogue properties.
-# Values here are explicit design assumptions, not verified ratings.
-ACTUATOR_SPEED_M_S = 0.010
-ACTUATOR_DUTY_FACTOR = 1.0
-SLIDER_BLOCK_MOMENT_RATING_NM = 100.0
 SPRING_PRELOAD_M = 0.010
 PROGRESSIVE_K2_N_MM2 = 0.0
 PROGRESSIVE_K3_N_MM3 = 0.0
 
+ACTUATOR_SPEED_M_S = 0.010
+ACTUATOR_DUTY_FACTOR = 1.0
+SLIDER_BLOCK_MOMENT_RATING_NM = 100.0
+
+# Numerical solution settings.
+ROOT_TOLERANCE = 1e-10
+ROOT_ITERATIONS = 120
+DERIVATIVE_STEP_RAD = 1e-5
 EPS = 1e-9
 
 
-def wheel_rate(coil_rate_n_mm=COIL_RATE_N_MM):
-    """Return wheel rate in N/mm at the nominal motion ratio."""
-    return coil_rate_n_mm * MOTION_RATIO_SQ
+def wheel_height(q):
+    """Return wheel vertical position relative to the body in metres."""
+    return ARM_M * np.sin(q)
 
 
-def coil_rate_for_wheel_rate(rate_n_mm=WHEEL_RATE_N_MM):
-    """Return the coil rate needed for the specified wheel rate."""
-    return rate_n_mm / MOTION_RATIO_SQ
+def angle_from_height(height_m):
+    """Convert wheel displacement to control-arm angle."""
+    ratio = height_m / ARM_M
+    if abs(ratio) > 1.0:
+        raise ValueError("Wheel height exceeds the mechanical arm range.")
+    return float(np.arcsin(ratio))
 
 
-def spring_force(deflection_mm, preload_mm=SPRING_PRELOAD_M * 1000):
-    """Return coil force in N using a progressive spring polynomial."""
-    x = np.maximum(np.asarray(deflection_mm, dtype=float), 0.0)
-    p = max(float(preload_mm), 0.0)
+def shock_geometry(q, slider_x_m, rear=False):
+    """Calculate shock length and derivatives at a fixed slider position."""
+    pivot_x = REAR_PIVOT_X_M if rear else FRONT_PIVOT_X_M
+    lever_z = LEVER_M * np.cos(q) * (1.0 if rear else -1.0)
+    slider_z = REAR_SLIDER_Z_M if rear else FRONT_SLIDER_Z_M
+
+    lever_x = pivot_x + LEVER_M * np.sin(q)
+    dx = slider_x_m - lever_x
+    dz = slider_z - lever_z
+    length = float(np.hypot(dx, dz))
+
+    dlever_x = LEVER_M * np.cos(q)
+    dlever_z = (
+        -LEVER_M * np.sin(q)
+        if rear
+        else LEVER_M * np.sin(q)
+    )
+    dlength_dq = (
+        -dx * dlever_x - dz * dlever_z
+    ) / max(length, EPS)
+
+    dh_dq = ARM_M * np.cos(q)
+    dlength_dh = dlength_dq / max(dh_dq, EPS)
+    compression_ratio = -dlength_dh
+
+    return {
+        "length_m": length,
+        "compression_m": FREE_LENGTH_M - length,
+        "compression_ratio": compression_ratio,
+        "dlength_dq": dlength_dq,
+        "dlength_dh": dlength_dh,
+        "lever_x_m": lever_x,
+        "lever_z_m": lever_z,
+    }
+
+
+def spring_force(deflection_mm, preload_mm=None):
+    """Return spring force including installed preload."""
+    if preload_mm is None:
+        preload_mm = SPRING_PRELOAD_M * 1000.0
+
+    x = np.asarray(deflection_mm, dtype=float)
+    total = np.maximum(x + preload_mm, 0.0)
+
     return (
-        COIL_RATE_N_MM * (p + x)
-        + PROGRESSIVE_K2_N_MM2 * (p + x) ** 2
-        + PROGRESSIVE_K3_N_MM3 * (p + x) ** 3
+        COIL_RATE_N_MM * total
+        + PROGRESSIVE_K2_N_MM2 * total**2
+        + PROGRESSIVE_K3_N_MM3 * total**3
     )
 
 
-def spring_energy(deflection_mm):
-    """Return incremental spring energy in joules after preload."""
-    x = np.maximum(np.asarray(deflection_mm, dtype=float), 0.0)
-    p = SPRING_PRELOAD_M * 1000.0
-    a = p + x
+def spring_energy(deflection_mm, preload_mm=None):
+    """Return spring energy relative to the installed preloaded state."""
+    if preload_mm is None:
+        preload_mm = SPRING_PRELOAD_M * 1000.0
+
+    x = np.asarray(deflection_mm, dtype=float)
+    p = float(preload_mm)
+    a = np.maximum(p + x, 0.0)
+    p = max(p, 0.0)
+
     energy_n_mm = (
         0.5 * COIL_RATE_N_MM * (a**2 - p**2)
         + PROGRESSIVE_K2_N_MM2 * (a**3 - p**3) / 3.0
@@ -103,95 +160,264 @@ def spring_energy(deflection_mm):
     return energy_n_mm / 1000.0
 
 
-def sag(mass_kg):
-    """Return wheel and coil sag in mm for four equal sprung corners."""
-    corner_force = mass_kg * G / CORNERS
-    wheel_mm = corner_force / WHEEL_RATE_N_MM
+def solve_root(function, lower, upper):
+    """Solve a continuous scalar equilibrium equation by bisection."""
+    f_lower = float(function(lower))
+    f_upper = float(function(upper))
+
+    if f_lower * f_upper > 0.0:
+        raise ValueError("Equilibrium root is outside the search interval.")
+
+    for _ in range(ROOT_ITERATIONS):
+        middle = 0.5 * (lower + upper)
+        f_middle = float(function(middle))
+
+        if abs(f_middle) <= ROOT_TOLERANCE:
+            return middle
+
+        if f_lower * f_middle <= 0.0:
+            upper = middle
+            f_upper = f_middle
+        else:
+            lower = middle
+            f_lower = f_middle
+
+        if upper - lower <= ROOT_TOLERANCE:
+            break
+
+    return 0.5 * (lower + upper)
+
+
+def equilibrium(mass_kg, slider_x_m=FRONT_SLIDER_LOW_X_M):
+    """Solve installed-spring equilibrium for a fixed slider and corner load."""
+    corner_load = mass_kg * G / CORNERS
+    preload_mm = SPRING_PRELOAD_M * 1000.0
+
+    def residual(q):
+        geometry = shock_geometry(q, slider_x_m)
+        compression_mm = geometry["compression_m"] * 1000.0
+        force = float(spring_force(compression_mm, preload_mm))
+        wheel_force = force * geometry["compression_ratio"]
+        return wheel_force - corner_load
+
+    q = solve_root(
+        residual,
+        np.deg2rad(-36.9),
+        np.deg2rad(36.9),
+    )
+    geometry = shock_geometry(q, slider_x_m)
+    compression_mm = geometry["compression_m"] * 1000.0
+    force = float(spring_force(compression_mm, preload_mm))
+
     return {
         "mass_kg": mass_kg,
-        "corner_load_n": corner_force,
-        "wheel_sag_mm": wheel_mm,
-        "coil_sag_mm": wheel_mm * MOTION_RATIO,
+        "corner_load_n": corner_load,
+        "angle_rad": q,
+        "angle_deg": float(np.rad2deg(q)),
+        "wheel_height_m": wheel_height(q),
+        "wheel_height_mm": wheel_height(q) * 1000.0,
+        "shock_length_mm": geometry["length_m"] * 1000.0,
+        "shock_compression_mm": compression_mm,
+        "spring_force_n": force,
+        "compression_ratio": geometry["compression_ratio"],
+        "wheel_force_n": force * geometry["compression_ratio"],
+        "slider_x_m": slider_x_m,
     }
 
 
-def preload(mass_kg=REFERENCE_MASS_KG, target_sag_mm=36.0):
-    """Return preload needed to support the mass at a target sag."""
-    load = mass_kg * G / CORNERS
-    required_coil_force = load / MOTION_RATIO
-    target_coil_mm = target_sag_mm * MOTION_RATIO
-    preload_mm = required_coil_force / COIL_RATE_N_MM - target_coil_mm
+def sag(mass_kg):
+    """Calculate loaded ride position using installed preload and geometry."""
+    result = equilibrium(mass_kg)
+    nominal_height_mm = ACTIVE_MAX_M * 1000.0
+
+    return {
+        **result,
+        "sag_mm": nominal_height_mm - result["wheel_height_mm"],
+        "wheel_sag_mm": nominal_height_mm - result["wheel_height_mm"],
+        "coil_sag_mm": (
+            result["shock_compression_mm"]
+            - equilibrium(0.001)["shock_compression_mm"]
+        ),
+    }
+
+
+def preload(mass_kg=REFERENCE_MASS_KG, target_sag_mm=0.0):
+    """Calculate the installed preload required at a specified ride height."""
+    target_height = (ACTIVE_MAX_M - target_sag_mm / 1000.0)
+    q = angle_from_height(target_height)
+    geometry = shock_geometry(q, FRONT_SLIDER_LOW_X_M)
+    compression_mm = geometry["compression_m"] * 1000.0
+
+    required_coil_force = (
+        mass_kg * G / CORNERS
+        / max(geometry["compression_ratio"], EPS)
+    )
+    required_preload_mm = (
+        required_coil_force / COIL_RATE_N_MM
+        - compression_mm
+    )
+
     return {
         "required_coil_force_n": required_coil_force,
-        "preload_mm": preload_mm,
-        "preload_force_n": max(preload_mm, 0.0) * COIL_RATE_N_MM,
-        "feasible": preload_mm >= 0.0,
+        "preload_mm": required_preload_mm,
+        "installed_preload_mm": SPRING_PRELOAD_M * 1000.0,
+        "feasible": required_preload_mm >= 0.0,
+        "actual_equilibrium": equilibrium(mass_kg),
     }
 
 
 def progressive_rate_choice():
-    """Compare the specified linear coil with a progressive alternative."""
-    required = coil_rate_for_wheel_rate()
-    available = COIL_RATE_N_MM
+    """Compare the specified spring rate with the geometric wheel rate."""
+    required = WHEEL_RATE_N_MM / MOTION_RATIO_SQ
     nominal = wheel_rate()
-    required_travel_mm = PASSIVE_BUMP_M * MOTION_RATIO * 1000.0
+    static = equilibrium(REFERENCE_MASS_KG)
+    geometry = shock_geometry(
+        static["angle_rad"],
+        FRONT_SLIDER_LOW_X_M,
+    )
 
     return {
         "required_coil_n_mm": required,
-        "selected_coil_n_mm": available,
+        "selected_coil_n_mm": COIL_RATE_N_MM,
         "wheel_rate_n_mm": nominal,
         "rate_error_percent": 100.0 * (nominal / WHEEL_RATE_N_MM - 1.0),
-        "bump_coil_travel_mm": required_travel_mm,
+        "static_compression_ratio": geometry["compression_ratio"],
         "progressive": (
             PROGRESSIVE_K2_N_MM2 > 0.0
             or PROGRESSIVE_K3_N_MM3 > 0.0
         ),
         "recommendation": (
-            "Use a measured rising-rate spring or a tuned bump stop "
+            "Use a measured rising-rate spring or tuned bump stop "
             "if additional end-stroke resistance is required."
         ),
     }
 
 
-def bump_stop_energy(mass_kg=DESIGN_MASS_KG):
-    """Estimate one-wheel drop energy and required bump-stop capacity."""
-    corner_mass = mass_kg / CORNERS
-    impact_energy = corner_mass * G * DROP_M
+def wheel_rate(coil_rate_n_mm=COIL_RATE_N_MM):
+    """Return nominal wheel rate at the specified motion ratio."""
+    return coil_rate_n_mm * MOTION_RATIO_SQ
 
-    available_coil_mm = PASSIVE_BUMP_M * MOTION_RATIO * 1000.0
-    stored_energy = float(spring_energy(available_coil_mm))
-    preload_work = float(spring_force(0.0)) * (
-        available_coil_mm / 1000.0
+
+def fixed_slider_sweep(mass_kg=REFERENCE_MASS_KG):
+    """Evaluate passive shock travel around the loaded equilibrium pose."""
+    static = equilibrium(mass_kg)
+    q_static = static["angle_rad"]
+
+    q_bump = angle_from_height(
+        static["wheel_height_m"] + PASSIVE_BUMP_M
+    )
+    q_droop = angle_from_height(
+        static["wheel_height_m"] - PASSIVE_DROOP_M
     )
 
-    # Preload work is included in the total spring-energy increment.
-    # A conservative calculation credits only energy above preload work.
-    incremental_energy = max(stored_energy - preload_work, 0.0)
-    residual = max(impact_energy - incremental_energy, 0.0)
-    required_capacity = residual * BUMP_STOP_ENERGY_MARGIN
+    positions = (
+        ("droop", q_droop),
+        ("static", q_static),
+        ("bump", q_bump),
+    )
 
-    stop_stroke_mm = BUMP_STOP_STROKE_M * 1000.0
-    average_force = required_capacity / BUMP_STOP_STROKE_M
-    peak_force = 2.0 * average_force
+    results = {}
+    for name, q in positions:
+        geometry = shock_geometry(q, static["slider_x_m"])
+        compression_mm = geometry["compression_m"] * 1000.0
+        results[name] = {
+            "angle_deg": float(np.rad2deg(q)),
+            "wheel_height_mm": wheel_height(q) * 1000.0,
+            "shock_length_mm": geometry["length_m"] * 1000.0,
+            "compression_mm": compression_mm,
+            "valid": (
+                -EPS <= compression_mm <= COIL_STROKE_M * 1000.0 + EPS
+            ),
+        }
 
     return {
-        "impact_energy_j": impact_energy,
-        "spring_energy_j": incremental_energy,
-        "residual_energy_j": residual,
-        "required_stop_energy_j": required_capacity,
-        "stop_stroke_mm": stop_stroke_mm,
-        "average_stop_force_n": average_force,
-        "peak_stop_force_n": peak_force,
+        "static": static,
+        "positions": results,
+        "minimum_length_mm": min(
+            item["shock_length_mm"] for item in results.values()
+        ),
+        "maximum_length_mm": max(
+            item["shock_length_mm"] for item in results.values()
+        ),
+        "minimum_compression_mm": min(
+            item["compression_mm"] for item in results.values()
+        ),
+        "maximum_compression_mm": max(
+            item["compression_mm"] for item in results.values()
+        ),
+        "valid": all(item["valid"] for item in results.values()),
+    }
+
+
+def slider_position_for_length(height_m, shock_length_m, rear=False):
+    """Calculate slider position for a constant shock eye-to-eye length."""
+    q = angle_from_height(height_m)
+    pivot_x = REAR_PIVOT_X_M if rear else FRONT_PIVOT_X_M
+    lever_x = pivot_x + LEVER_M * np.sin(q)
+    lever_z = (
+        LEVER_M * np.cos(q)
+        if rear
+        else -LEVER_M * np.cos(q)
+    )
+    slider_z = REAR_SLIDER_Z_M if rear else FRONT_SLIDER_Z_M
+    dz = slider_z - lever_z
+    radicand = shock_length_m**2 - dz**2
+
+    if radicand < 0.0:
+        raise ValueError("Shock length cannot reach the slider eye.")
+
+    return lever_x + np.sqrt(radicand)
+
+
+def rail_travel():
+    """Calculate active slider travel independently of shock stroke."""
+    reference = equilibrium(REFERENCE_MASS_KG)
+    shock_length = reference["shock_length_mm"] / 1000.0
+
+    front_high = slider_position_for_length(
+        ACTIVE_MIN_M,
+        shock_length,
+    )
+    front_low = slider_position_for_length(
+        ACTIVE_MAX_M,
+        shock_length,
+    )
+    rear_high = slider_position_for_length(
+        ACTIVE_MIN_M,
+        shock_length,
+        rear=True,
+    )
+    rear_low = slider_position_for_length(
+        ACTIVE_MAX_M,
+        shock_length,
+        rear=True,
+    )
+
+    return {
+        "shock_length_mm": shock_length * 1000.0,
+        "front_high_x_mm": front_high * 1000.0,
+        "front_low_x_mm": front_low * 1000.0,
+        "rear_high_x_mm": rear_high * 1000.0,
+        "rear_low_x_mm": rear_low * 1000.0,
+        "front_travel_mm": (front_low - front_high) * 1000.0,
+        "rear_travel_mm": (rear_low - rear_high) * 1000.0,
+        "required_travel_mm": max(
+            front_low - front_high,
+            rear_low - rear_high,
+        ) * 1000.0,
     }
 
 
 def damping(mass_kg=REFERENCE_MASS_KG):
-    """Calculate critical, compression and rebound damping coefficients."""
+    """Calculate critical damping and compression/rebound coefficients."""
+    static = equilibrium(mass_kg)
     corner_mass = mass_kg / CORNERS
     wheel_stiffness = WHEEL_RATE_N_MM * 1000.0
     critical_wheel = 2.0 * np.sqrt(corner_mass * wheel_stiffness)
     target_wheel = DAMPING_RATIO * critical_wheel
-    target_coil = target_wheel / MOTION_RATIO_SQ
+
+    ratio = static["compression_ratio"]
+    target_coil = target_wheel / max(ratio**2, EPS)
 
     return {
         "mass_kg": mass_kg,
@@ -201,10 +427,9 @@ def damping(mass_kg=REFERENCE_MASS_KG):
         "critical_wheel_ns_m": critical_wheel,
         "target_wheel_ns_m": target_wheel,
         "target_coil_ns_m": target_coil,
-        "compression_coil_ns_m": (
-            target_coil * COMPRESSION_FRACTION
-        ),
+        "compression_coil_ns_m": target_coil * COMPRESSION_FRACTION,
         "rebound_coil_ns_m": target_coil * REBOUND_FRACTION,
+        "compression_ratio": ratio,
     }
 
 
@@ -213,6 +438,7 @@ def roll_pitch_stiffness():
     wheel_stiffness = WHEEL_RATE_N_MM * 1000.0
     roll = wheel_stiffness * TRACK_M**2
     pitch = wheel_stiffness * WHEELBASE_M**2
+
     return {
         "roll_nm_rad": roll,
         "pitch_nm_rad": pitch,
@@ -226,7 +452,7 @@ def actuator_force(
     slope_deg=0.0,
     load_multiplier=1.0,
 ):
-    """Estimate actuator pull from corner wheel load and motion ratio."""
+    """Estimate actuator pull from wheel load and motion ratio."""
     normal_load = (
         mass_kg
         * G
@@ -242,7 +468,7 @@ def side_slope_loads(
     slope_deg=SIDE_SLOPE_DEG,
     cog_height_m=COG_HEIGHT_LIMIT_M,
 ):
-    """Return downhill and uphill wheel loads on a side slope."""
+    """Calculate downhill and uphill corner loads on a side slope."""
     theta = np.deg2rad(slope_deg)
     normal_total = mass_kg * G * np.cos(theta)
     transfer = (
@@ -264,9 +490,10 @@ def side_slope_loads(
 
 
 def bump_actuator_force(mass_kg=DESIGN_MASS_KG):
-    """Estimate peak actuator pull for an assumed vertical bump load."""
+    """Estimate peak actuator pull for the assumed vertical acceleration."""
     static_corner = mass_kg * G / CORNERS
     peak_corner = static_corner * (1.0 + BUMP_ACCEL_G)
+
     return {
         "peak_wheel_load_n": peak_corner,
         "peak_actuator_n": peak_corner / MOTION_RATIO,
@@ -274,7 +501,7 @@ def bump_actuator_force(mass_kg=DESIGN_MASS_KG):
 
 
 def holding_force_power_off(mass_kg=DESIGN_MASS_KG):
-    """Estimate unpowered static holding load and rated margin."""
+    """Estimate unpowered holding loads and rated margins."""
     static_force = actuator_force(mass_kg)
     slope_force = side_slope_loads(mass_kg)["downhill_actuator_n"]
     bump_force = bump_actuator_force(mass_kg)["peak_actuator_n"]
@@ -294,26 +521,94 @@ def lift_time(
     height_m=ACTIVE_TRAVEL_M,
     actuator_speed_m_s=ACTUATOR_SPEED_M_S,
 ):
-    """Estimate lift time from actuator speed and nominal motion ratio."""
-    required_stroke = height_m * MOTION_RATIO
+    """Estimate lift time and actuator stroke from active rail movement."""
+    rail = rail_travel()
+    required_stroke = rail["required_travel_mm"] / 1000.0
     effective_speed = actuator_speed_m_s * ACTUATOR_DUTY_FACTOR
+
     if effective_speed <= 0.0:
         return {
             "required_stroke_mm": required_stroke * 1000.0,
             "time_s": np.inf,
             "speed_mm_s": 0.0,
+            "wheel_speed_mm_s": 0.0,
         }
 
     return {
         "required_stroke_mm": required_stroke * 1000.0,
         "time_s": required_stroke / effective_speed,
         "speed_mm_s": effective_speed * 1000.0,
+        "wheel_speed_mm_s": effective_speed / MOTION_RATIO * 1000.0,
+    }
+
+
+def bump_stop_energy(mass_kg=DESIGN_MASS_KG):
+    """Calculate residual impact energy at bump-stop contact from the loaded pose."""
+    sweep = fixed_slider_sweep(mass_kg)
+    static = sweep["static"]
+    q_start = static["angle_rad"]
+    q_end = angle_from_height(
+        static["wheel_height_m"] + PASSIVE_BUMP_M
+    )
+    slider_x = static["slider_x_m"]
+
+    start = shock_geometry(q_start, slider_x)
+    end = shock_geometry(q_end, slider_x)
+
+    start_compression = start["compression_m"] * 1000.0
+    end_compression = end["compression_m"] * 1000.0
+
+    spring_work = float(
+        spring_energy(end_compression)
+        - spring_energy(start_compression)
+    )
+
+    wheel_travel = PASSIVE_BUMP_M
+    corner_mass = mass_kg / CORNERS
+    impact_energy = corner_mass * G * DROP_M
+    gravity_work = corner_mass * G * wheel_travel
+
+    damper = damping(mass_kg)
+    impact_velocity = np.sqrt(2.0 * G * DROP_M)
+    average_compression_ratio = (
+        start["compression_ratio"] + end["compression_ratio"]
+    ) / 2.0
+    coil_velocity = average_compression_ratio * impact_velocity
+    coil_travel = abs(end["compression_m"] - start["compression_m"])
+    damper_work = (
+        damper["compression_coil_ns_m"]
+        * coil_velocity
+        * coil_travel
+    )
+
+    residual = max(
+        impact_energy + gravity_work - spring_work - damper_work,
+        0.0,
+    )
+    required_capacity = residual * BUMP_STOP_ENERGY_MARGIN
+
+    average_force = required_capacity / BUMP_STOP_STROKE_M
+    peak_force = 2.0 * average_force
+
+    return {
+        "impact_energy_j": impact_energy,
+        "gravity_work_j": gravity_work,
+        "spring_energy_j": spring_work,
+        "damper_work_j": damper_work,
+        "residual_energy_j": residual,
+        "required_stop_energy_j": required_capacity,
+        "stop_stroke_mm": BUMP_STOP_STROKE_M * 1000.0,
+        "average_stop_force_n": average_force,
+        "peak_stop_force_n": peak_force,
+        "starting_shock_length_mm": start["length_m"] * 1000.0,
+        "ending_shock_length_mm": end["length_m"] * 1000.0,
     }
 
 
 def slider_block_moment(force_n=ACTUATOR_PULL_N):
-    """Estimate slider pitching moment from separated force lines."""
+    """Calculate slider pitching moment from separated force lines."""
     moment = force_n * SLIDER_OFFSET_M
+
     return {
         "offset_mm": SLIDER_OFFSET_M * 1000.0,
         "moment_nm": moment,
@@ -323,20 +618,19 @@ def slider_block_moment(force_n=ACTUATOR_PULL_N):
 
 
 def check(name, value, limit, passed, remedy, unit=""):
-    """Return a formatted engineering pass/fail table row."""
-    status = "PASS" if passed else "FAIL"
+    """Return a formatted engineering check."""
     return {
         "name": name,
-        "value": value,
-        "limit": limit,
-        "status": status,
+        "value": float(value),
+        "limit": float(limit),
+        "status": "PASS" if passed else "FAIL",
         "remedy": "-" if passed else remedy,
         "unit": unit,
     }
 
 
 def checks():
-    """Evaluate dimensional, force and suspension design constraints."""
+    """Evaluate suspension, actuator, travel and load constraints."""
     rows = []
     add = rows.append
 
@@ -345,11 +639,7 @@ def checks():
         "Wheel spring rate",
         rate["wheel_rate_n_mm"],
         WHEEL_RATE_N_MM,
-        np.isclose(
-            rate["wheel_rate_n_mm"],
-            WHEEL_RATE_N_MM,
-            rtol=0.01,
-        ),
+        np.isclose(rate["wheel_rate_n_mm"], WHEEL_RATE_N_MM, rtol=0.01),
         f"Use {rate['required_coil_n_mm']:.1f} N/mm coil.",
         "N/mm",
     ))
@@ -360,42 +650,58 @@ def checks():
         required_coil_travel * 1000.0,
         COIL_STROKE_M * 1000.0,
         required_coil_travel <= COIL_STROKE_M,
-        "Use linkage with variable ratio, reposition the spring, "
-        "or increase available coil stroke; preserve 420 mm wheel travel.",
+        "Increase shock stroke or use a variable-ratio linkage.",
         "mm",
     ))
 
-    passive_coil_travel = (
-        PASSIVE_BUMP_M + PASSIVE_DROOP_M
-    ) * MOTION_RATIO
+    sweep = fixed_slider_sweep()
     add(check(
-        "Passive coil travel",
-        passive_coil_travel * 1000.0,
+        "Passive shock compression",
+        sweep["maximum_compression_mm"],
         COIL_STROKE_M * 1000.0,
-        passive_coil_travel <= COIL_STROKE_M,
-        "Increase coil stroke or reduce passive motion ratio.",
+        sweep["valid"],
+        "Increase shock stroke or revise the passive travel allocation.",
+        "mm",
+    ))
+    add(check(
+        "Passive shock extension",
+        sweep["minimum_compression_mm"],
+        0.0,
+        sweep["minimum_compression_mm"] >= 0.0,
+        "Increase shock extension allowance or revise the slider position.",
+        "mm",
+    ))
+
+    rail = rail_travel()
+    add(check(
+        "Active slider rail travel",
+        rail["required_travel_mm"],
+        SLIDER_TRAVEL_M * 1000.0,
+        rail["required_travel_mm"] <= SLIDER_TRAVEL_M * 1000.0,
+        "Increase rail travel or revise slider endpoint geometry.",
         "mm",
     ))
 
     for mass in MASSES_KG:
         result = sag(mass)
         add(check(
-            f"Sag at {mass:.0f} kg",
-            result["wheel_sag_mm"],
+            f"Installed-preload sag at {mass:.0f} kg",
+            result["sag_mm"],
             PASSIVE_DROOP_M * 1000.0,
-            result["wheel_sag_mm"] <= PASSIVE_DROOP_M * 1000.0,
-            "Increase preload or wheel rate, or reset the static "
-            "position; check remaining bump and droop travel.",
+            abs(result["sag_mm"]) <= PASSIVE_DROOP_M * 1000.0,
+            "Adjust installed spring preload or spring rate while "
+            "preserving the frozen loaded ride-height limits.",
             "mm",
         ))
 
     pre = preload()
     add(check(
-        "Reference preload",
-        pre["preload_mm"],
+        "Installed spring preload",
+        pre["installed_preload_mm"],
         COIL_STROKE_M * 1000.0,
         pre["feasible"],
-        "Reduce target sag or choose a softer coil.",
+        "The specified installed preload cannot support the target "
+        "pose; revise spring preload or spring rate.",
         "mm",
     ))
 
@@ -405,9 +711,9 @@ def checks():
         bump["required_stop_energy_j"],
         0.0,
         False,
-        "Select and test a bump stop rated for at least "
+        "Specify and test a bump stop rated for at least "
         f"{bump['required_stop_energy_j']:.1f} J over "
-        f"{bump['stop_stroke_mm']:.0f} mm; supplier rating missing.",
+        f"{bump['stop_stroke_mm']:.0f} mm.",
         "J",
     ))
 
@@ -417,7 +723,7 @@ def checks():
         static_force,
         ACTUATOR_PULL_N,
         static_force <= ACTUATOR_PULL_N,
-        "Increase rated pull or reduce actuator load.",
+        "Increase actuator pull rating or reduce supported corner load.",
         "N",
     ))
 
@@ -427,10 +733,9 @@ def checks():
         slope["downhill_actuator_n"],
         ACTUATOR_PULL_N,
         slope["downhill_actuator_n"] <= ACTUATOR_PULL_N,
-        "Increase actuator pull rating or add mechanical load sharing.",
+        "Increase actuator pull rating or provide mechanical load sharing.",
         "N",
     ))
-
     add(check(
         "25 deg uphill wheel contact",
         slope["uphill_wheel_n"],
@@ -446,8 +751,8 @@ def checks():
         bump_force["peak_actuator_n"],
         ACTUATOR_PULL_N,
         bump_force["peak_actuator_n"] <= ACTUATOR_PULL_N,
-        "Use a higher-force actuator or isolate bump impulses "
-        "through passive suspension.",
+        "Increase actuator working pull or isolate bump loads through "
+        "the passive suspension.",
         "N",
     ))
 
@@ -470,28 +775,18 @@ def checks():
 
     lift = lift_time()
     add(check(
-        "Active lift actuator stroke",
+        "Active actuator stroke",
         lift["required_stroke_mm"],
         ACTUATOR_USED_STROKE_M * 1000.0,
         lift["required_stroke_mm"] <= ACTUATOR_USED_STROKE_M * 1000.0,
-        "Increase usable actuator stroke or revise linkage geometry.",
+        "Increase usable actuator stroke or revise slider geometry.",
         "mm",
     ))
-
-    add(check(
-        "Active slider travel",
-        lift["required_stroke_mm"],
-        SLIDER_TRAVEL_M * 1000.0,
-        lift["required_stroke_mm"] <= SLIDER_TRAVEL_M,
-        "Increase slider travel or use a variable motion ratio.",
-        "mm",
-    ))
-
     add(check(
         "Lift speed / 60 mm/s wheel",
-        lift["speed_mm_s"] / MOTION_RATIO,
+        lift["wheel_speed_mm_s"],
         60.0,
-        lift["speed_mm_s"] / MOTION_RATIO <= 60.0,
+        lift["wheel_speed_mm_s"] <= 60.0,
         "Limit actuator speed to 20.6 mm/s or less.",
         "mm/s",
     ))
@@ -502,8 +797,7 @@ def checks():
         slider["moment_nm"],
         slider["assumed_rating_nm"],
         slider["moment_nm"] <= slider["assumed_rating_nm"],
-        "Use two spaced blocks, dual rails, or a verified block "
-        f"rated above {slider['required_rating_nm']:.0f} Nm.",
+        "Use spaced blocks, dual rails or a verified higher moment rating.",
         "Nm",
     ))
 
@@ -511,7 +805,7 @@ def checks():
 
 
 def print_table(rows):
-    """Print the sizing checks with required corrective actions."""
+    """Print engineering checks and corrective actions."""
     print(
         f"{'CHECK':35s} {'VALUE':>11s} {'LIMIT':>11s} "
         f"{'UNIT':>7s} {'RESULT':>7s}"
@@ -535,26 +829,45 @@ def print_table(rows):
 
 
 def print_summary():
-    """Print supporting spring, damper and load calculations."""
+    """Print spring, damping, travel and load calculations."""
     print("SUSPENSION SIZING — SI UNITS")
     print(f"Motion ratio: {MOTION_RATIO:.6f}")
     print(f"Coil rate: {COIL_RATE_N_MM:.2f} N/mm")
-    print(f"Wheel rate: {wheel_rate():.3f} N/mm")
+    print(f"Nominal wheel rate: {wheel_rate():.3f} N/mm")
     print()
 
-    print("SAG")
+    print("INSTALLED-PRELOAD EQUILIBRIUM")
     for mass in MASSES_KG:
         result = sag(mass)
         print(
             f"  {mass:.0f} kg: "
-            f"wheel {result['wheel_sag_mm']:.2f} mm, "
-            f"coil {result['coil_sag_mm']:.2f} mm"
+            f"ride height={result['wheel_height_mm']:.2f} mm, "
+            f"sag={result['sag_mm']:.2f} mm, "
+            f"shock={result['shock_length_mm']:.2f} mm, "
+            f"spring force={result['spring_force_n']:.1f} N"
         )
+    print()
 
-    pre = preload()
+    sweep = fixed_slider_sweep()
+    print("FIXED-SLIDER PASSIVE SHOCK SWEEP")
+    for name, result in sweep["positions"].items():
+        print(
+            f"  {name}: shock={result['shock_length_mm']:.2f} mm, "
+            f"compression={result['compression_mm']:.2f} mm"
+        )
+    print()
+
+    rail = rail_travel()
+    print("ACTIVE SLIDER TRAVEL")
     print(
-        f"Preload for 140 kg and 36 mm sag: "
-        f"{pre['preload_mm']:.2f} mm"
+        f"  Front: {rail['front_travel_mm']:.2f} mm "
+        f"({rail['front_high_x_mm']:.2f} to "
+        f"{rail['front_low_x_mm']:.2f} mm)"
+    )
+    print(
+        f"  Rear: {rail['rear_travel_mm']:.2f} mm "
+        f"({rail['rear_high_x_mm']:.2f} to "
+        f"{rail['rear_low_x_mm']:.2f} mm)"
     )
     print()
 
@@ -585,7 +898,7 @@ def print_summary():
     print(f"Downhill wheel: {slope['downhill_wheel_n']:.1f} N")
     print(f"Uphill wheel: {slope['uphill_wheel_n']:.1f} N")
     print(
-        "Static rollover threshold: "
+        f"Static rollover threshold: "
         f"{slope['static_rollover_angle_deg']:.1f} deg"
     )
     print()
@@ -593,6 +906,9 @@ def print_summary():
     bump = bump_stop_energy()
     print("ONE-WHEEL 100 MM DROP")
     print(f"Impact energy: {bump['impact_energy_j']:.1f} J")
+    print(f"Gravity work: {bump['gravity_work_j']:.1f} J")
+    print(f"Spring work: {bump['spring_energy_j']:.1f} J")
+    print(f"Damper work: {bump['damper_work_j']:.1f} J")
     print(
         f"Required bump-stop capacity: "
         f"{bump['required_stop_energy_j']:.1f} J"
@@ -605,7 +921,7 @@ def print_summary():
     print(f"300 mm lift time: {lift['time_s']:.1f} s")
     print(
         f"Required actuator stroke: "
-        f"{lift['required_stroke_mm']:.1f} mm"
+        f"{lift['required_stroke_mm']:.2f} mm"
     )
     print()
 
@@ -614,12 +930,11 @@ def print_summary():
     print(f"Force-line separation: {slider['offset_mm']:.1f} mm")
     print(f"Moment at 4 kN: {slider['moment_nm']:.1f} Nm")
     print()
-    print("Assumptions: nominal constant motion ratio, equal corner")
-    print("loads, linear small-angle stiffness, ideal force transfer.")
-    print("Actuator speed, bump acceleration, bump-stop stroke,")
-    print("preload and slider moment rating require verification.")
-    print("The exact spring-eye geometry, torque-shaft compliance,")
-    print("actuator efficiency and impact dynamics are not modelled.")
+
+    print("The fixed-slider shock sweep and active rail movement are")
+    print("evaluated independently. Damper work uses an estimated")
+    print("impact velocity and the compression damping coefficient.")
+    print("Impact dynamics and supplier ratings require physical verification.")
     print()
 
 
