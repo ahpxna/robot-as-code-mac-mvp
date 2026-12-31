@@ -24,6 +24,10 @@ bash scripts/bootstrap_mac.sh
 
 Script tạo `.venv`, cài MuJoCo + numpy + scipy + pyyaml, chạy toàn bộ test và một nhiệm vụ đầy đủ không giao diện. Cuối cùng in `READY`.
 
+## Bảng điều khiển có nút bấm (dễ nhất)
+
+Mở thư mục dự án trong Finder, bấm đúp **`panel.command`** (hoặc chạy `python -m robotcode.panel`). Trang hiện ra có nút mở từng robot, nút Xem lại, Dừng / Chạy, tua, nhanh / chậm, chạy lại từ đầu, và ô gõ lệnh cho robot giúp việc. Trang này chỉ máy của bạn mở được, không cần mạng.
+
 ## Chạy
 
 ```bash
@@ -91,6 +95,23 @@ Phong cách đánh (`tasks/boxing/styles.yaml`): `pressure` (áp sát), `counter
 Học tăng cường (chiến thuật) cho máy có/không có GPU: `pip install -e '.[rl]'` rồi `python scripts/train_boxing.py --timesteps 200000`. Thiết kế cho bước đỡ phản xạ, tự đứng dậy, nhảy, xoay người (train trên PC NVIDIA bằng MuJoCo MJX): `docs/DYNAMIC_SKILLS.md`.
 
 Giới hạn: chưa nhảy, chưa xoay người đá; đá tống còn chậm (2,1 s) nên trong trận hay trúng chân thay vì thân; chưa tự đứng dậy sau khi ngã; bị đẩy mạnh (>~20 N·s) hoặc dính đòn khi đang đứng một chân thì có thể ngã; bước chân còn chậm.
+
+## Xem lại (replay)
+
+Trong mọi cửa sổ 3D, bấm **Enter** để xem lại vài giây vừa rồi; khi đã xong thì xem lại toàn bộ. `Space` dừng/chạy, `←` `→` lùi/tới 2 giây, `↑` `↓` nhanh/chậm, Enter để thoát. Khi robot đang chạy, `Space` cũng dừng / chạy tiếp. Xem lại trận gần nhất: `mjpython -m robotcode.match --replay`.
+
+## Dạy robot bằng tay
+
+Cầm một mô hình nhỏ, di chuyển nó, robot làm theo; làm mẫu vài lần thì robot học thuộc, rồi ghép các động tác lại. Chưa có mô hình thật thì `--sim` cho một người giả lập làm thay.
+
+```bash
+mjpython -m robotcode.teach mirror --sim cross     # robot làm theo trực tiếp
+mjpython -m robotcode.teach play circle_and_box    # vừa đi vòng tròn vừa đấm một-hai
+mjpython -m robotcode.teach play zigzag            # di chuyển xương cá
+mjpython -m robotcode.teach play pick_bottle       # robot giúp việc gắp chai như đã dạy
+```
+
+Linh kiện, cách lắp, nguyên lý hoạt động của mô hình thật: `docs/LEADER_PUPPET_VI.md`.
 
 ## Cảm biến của robot giúp việc
 

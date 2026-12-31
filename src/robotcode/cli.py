@@ -117,10 +117,8 @@ def main(argv=None) -> int:
         with open(args.report, "w", encoding="utf-8") as fh:
             json.dump(result.__dict__, fh, ensure_ascii=False, indent=2, default=str)
     if viewer and sim.viewer is not None and sim.viewer.is_running():
-        print("Close the viewer window to exit.", flush=True)
-        while sim.viewer.is_running():
-            if not sim.step():
-                break
+        print("Enter in the window replays the mission; close the window to exit.", flush=True)
+        sim.replay.linger(sim.viewer, "MISSION OVER", "success" if result.robot_success else "failed")
     sim.close()
     return 0 if result.success else 1
 

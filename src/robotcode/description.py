@@ -504,6 +504,6 @@ def _build_sensors(spec: dict, base: ET.Element, sensors: ET.Element) -> None:
             el(base, "site", name=f"tof_{i}", pos=[x, y, z], zaxis=[math.cos(yaw), math.sin(yaw), 0], size=[0.006],
                rgba=[1, 0.5, 0, 0])
     if "bumper" in s:
-        el(base, "site", name="bumper", type="box", size=[length / 2 + 0.012, width / 2 + 0.012, height * 0.4],
+        el(base, "site", name="bumper", type="box", size=[length / 2 + 0.012, width / 2 + 0.012, height / 2 + 0.012],
            pos=[0, 0, zc], rgba=[1, 0, 0, 0])
         el(sensors, "touch", name="bumper_force", site="bumper")

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bảng điều khiển robot</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f3f4f6; --card: #fff; --text: #16181d; --soft: #5b6270; --line: #d5d9e0; --go: #c8322b; --go-text: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #14161a; --card: #1e2127; --text: #eceef2; --soft: #a0a7b4; --line: #343943; --go: #e2554d; --go-text: #14161a; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 20px 16px 40px; }
+  header { position: sticky; top: 0; z-index: 1; background: var(--card); border-bottom: 1px solid var(--line); }
+  header > div { max-width: 860px; margin: 0 auto; padding: 14px 16px; }
+  h1 { font-size: 18px; margin: 0 0 10px; }
+  h2 { font-size: 15px; margin: 24px 0 8px; color: var(--soft); font-weight: 600; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  button { font: inherit; font-weight: 550; padding: 11px 16px; border-radius: 9px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--text); }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+  button:disabled { opacity: .4; cursor: default; }
+  button.main { background: var(--go); border-color: var(--go); color: var(--go-text); }
+  form { display: flex; gap: 8px; margin-top: 8px; }
+  input { flex: 1; min-width: 0; font: inherit; padding: 11px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+  pre { margin: 28px 0 0; padding: 12px; min-height: 4em; border-radius: 9px; background: var(--card); border: 1px solid var(--line); color: var(--soft); font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #error { color: var(--go); min-height: 1.4em; margin: 8px 0 0; }
+</style>
+<header><div>
+  <h1 id="now" role="status">Chưa mở robot nào</h1>
+  <div class="row" id="controls">
+    <button class="main" data-do="replay">Xem lại</button>
+    <button data-do="leave">Thoát xem lại</button>
+    <button data-do="pause">Dừng / Chạy</button>
+    <button data-do="back">Lùi 2 giây</button>
+    <button data-do="forward">Tới 2 giây</button>
+    <button data-do="slower">Chậm hơn</button>
+    <button data-do="faster">Nhanh hơn</button>
+    <button data-do="again">Chạy lại từ đầu</button>
+    <button data-do="stop">Đóng cửa sổ</button>
+  </div>
+</div></header>
+<main>
+  <div id="groups"></div>
+  <form id="task">
+    <input name="text" maxlength="300" placeholder="Ra lệnh cho robot giúp việc: mang cái cốc xanh tới đích" aria-label="Lệnh cho robot giúp việc">
+    <button>Làm đi</button>
+  </form>
+  <p id="error" role="alert"></p>
+  <pre id="log" aria-label="Nhật ký"></pre>
+</main>
+<script>
+  const key = new URLSearchParams(location.search).get("key"), $ = id => document.getElementById(id);
+  let shown = "";
+
+  function show(state) {
+    $("now").textContent = state.running ? "Đang chạy: " + state.label : state.label ? "Đã đóng: " + state.label : "Chưa mở robot nào";
+    for (const b of $("controls").children) b.disabled = !state.running && !(b.dataset.do === "again" && state.label);
+    $("log").textContent = state.lines.join("\n");
+    const groups = JSON.stringify(state.actions);
+    if (groups === shown) return;           // rebuild only when a button appears, or clicks get lost
+    shown = groups;
+    $("groups").replaceChildren(...state.actions.flatMap(group => {
+      const title = document.createElement("h2"), row = document.createElement("div");
+      title.textContent = group.title;
+      row.className = "row";
+      for (const { id, label } of group.buttons) {
+        const button = document.createElement("button");
+        button.dataset.do = id;
+        button.textContent = label;
+        row.append(button);
+      }
+      return [title, row];
+    }));
+  }
+
+  async function call(path, body) {
+    try {
+      const answer = await fetch(path, { method: body ? "POST" : "GET", headers: { "X-Key": key }, body: body && JSON.stringify(body) });
+      const value = await answer.json();
+      if (!answer.ok) throw new Error(value.error);
+      if (body) $("error").textContent = "";
+      show(value);
+      return true;
+    } catch (error) {
+      $("error").textContent = error instanceof TypeError ? "Bảng điều khiển đã tắt. Mở lại panel.command." : error.message;
+      return false;
+    }
+  }
+
+  document.addEventListener("click", event => {
+    const button = event.target.closest("button[data-do]");
+    if (button) call("/do", { do: button.dataset.do });
+  });
+  $("task").addEventListener("submit", event => {
+    event.preventDefault();
+    call("/do", { do: "task", text: event.target.text.value });
+  });
+  (async function poll() { await call("/state"); setTimeout(poll, 700); })();
+</script>
+</html>

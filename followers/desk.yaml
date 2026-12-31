@@ -1,0 +1,24 @@
+# The desk robot: the puppet built a second time, with the motors switched on. Same joints, same servo
+# IDs, on its own adapter and its own power supply. Build and safety notes: docs/LEADER_PUPPET_VI.md
+name: desk
+baud: 1000000
+robot: humanoid_boxer             # the frame ranges below fit inside the simulation's joint ranges
+
+speed: 150                        # deg/s; an unloaded STS3215 (1:345) turns 250 at 6 V
+torque: 40                        # % of the stall torque. Raise it only when an arm sinks under its own weight
+max_temperature: 60               # deg C; the servo itself gives up at 70
+voltage: [4.2, 8.4]
+
+# servo: ID on the bus. positive: which way the joint has to move for a growing angle (asked for during
+# setup, so a servo may be mounted either way round). A joint may have its own speed and torque.
+joints:
+  R_shoulder_pitch: {servo: 1, positive: "raise the right arm forwards", range: [-60, 170]}
+  R_shoulder_roll:  {servo: 2, positive: "raise the right arm sideways, away from the body", range: [-20, 100]}
+  R_shoulder_yaw:   {servo: 3, positive: "bend the right elbow 90 deg, then turn the forearm away from the body", range: [-44, 90]}
+  R_elbow:          {servo: 4, positive: "bend the right elbow", range: [0, 128]}
+  gripper:          {servo: 5, positive: "close the gripper completely", torque: 25, range: [0, 38]}
+  L_shoulder_pitch: {servo: 6, positive: "raise the left arm forwards", range: [-60, 170]}
+  L_shoulder_roll:  {servo: 7, positive: "raise the left arm sideways, away from the body", range: [-20, 100]}
+  L_shoulder_yaw:   {servo: 8, positive: "bend the left elbow 90 deg, then turn the forearm away from the body", range: [-60, 90]}
+  L_elbow:          {servo: 9, positive: "bend the left elbow", range: [0, 128]}
+  waist_yaw:        {servo: 10, positive: "turn the chest to its left", speed: 90, range: [-60, 60]}

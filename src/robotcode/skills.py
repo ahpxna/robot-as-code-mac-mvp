@@ -284,7 +284,7 @@ def find_object(ctx, object: str, room: str | None = None, surface: str | None =
                        {"searched": searched})
 
 
-def _target_belief(ctx, object: str):
+def target_belief(ctx, object: str):
     parsed = _parse_object(ctx, object)
     if parsed is None:
         return None
@@ -374,13 +374,27 @@ def _grasp_height(ctx, otype: str) -> float:
     return max(0.55 * height, finger_half + 0.022)
 
 
+def grasp_point(ctx, obj) -> np.ndarray:
+    """Where the grasp site has to be (base frame) to take hold of an object the robot has seen."""
+    kind = ctx.catalog["types"][obj.type]
+    support_z = ctx.prior.surfaces[obj.support].top_z if obj.support else 0.0
+    x, y = to_base(ctx.pose, obj.position[None, :2])[0]
+    x -= max(0.0, kind["radius"] + _palm_gap(kind) - ctx.spec["gripper"]["finger"]["length"] / 2)
+    return np.array([x, y, support_z + _grasp_height(ctx, obj.type)])
+
+
+def _palm_gap(kind: dict) -> float:
+    """Keep the palm off the object; a sphere must be pinched through its centre to be stable."""
+    return 0.003 if kind["shape"] == "sphere" else 0.012
+
+
 @skill("pick_object", "Approach a previously found object, grasp it and lift it into the carry pose.",
        {"object": "object description, e.g. 'red bottle'"}, required=("object",),
        needs=("navigate", "perceive", "manipulate"))
 def pick_object(ctx, object: str):
     if ctx.world.held:
         return SkillResult(False, f"already holding {ctx.world.objects[ctx.world.held].label}")
-    obj = _target_belief(ctx, object)
+    obj = target_belief(ctx, object)
     if obj is None:
         return SkillResult(False, f"I have not seen a {object} yet; it must be found first",
                            {"needs": "find_object"})
@@ -427,14 +441,7 @@ def pick_object(ctx, object: str):
             ctx.log(f"neighbouring object close to the {obj.label}: narrowing the gripper to "
                     f"{(opening or ctx.gripper.max_opening) * 100:.0f} cm")
             yield from ctx.gripper.open(opening)
-        support_z = ctx.prior.surfaces[obj.support].top_z if obj.support else 0.0
-        target_xy = to_base(ctx.pose, obj.position[None, :2])[0]
-        finger_len = ctx.spec["gripper"]["finger"]["length"]
-        # Keep the palm off the object; a sphere must be pinched through its centre to be stable.
-        palm_gap = 0.003 if ctx.catalog["types"][otype]["shape"] == "sphere" else 0.012
-        target_xy[0] -= max(0.0, radius + palm_gap - finger_len / 2)
-        grasp_z = support_z + _grasp_height(ctx, otype)
-        target = np.array([target_xy[0], target_xy[1], grasp_z])
+        target = grasp_point(ctx, obj)
         q, err = ctx.kin.ik(target, ctx.state.joints)
         if err > 0.01:
             ctx.log(f"{obj.label} out of reach from here (IK error {err:.3f} m)")
@@ -471,8 +478,7 @@ def pick_object(ctx, object: str):
                 if shift > 0.004:
                     ctx.log(f"wrist camera: {obj.label} is {shift * 100:.1f} cm from where the head camera put it")
                 obj.position[:2] = refined
-                target[:2] = to_base(ctx.pose, refined[None, :])[0]
-                target[0] -= max(0.0, radius + palm_gap - finger_len / 2)
+                target = grasp_point(ctx, obj)
         err = yield from ctx.arm.move_to(target, order=("side",))
         if err is None or err > 0.02:
             ctx.log(f"arm could not reach the grasp pose (error {err})")

@@ -156,6 +156,7 @@ class BalanceStatus:
     tilt_deg: float                       # pelvis tilt from vertical (IMU)
     fallen: bool
     pelvis: np.ndarray                    # estimated pelvis position in the stance frame
+    yaw: float                            # estimated pelvis heading in the stance frame (from the feet), rad
     loads: dict[str, float] = field(default_factory=dict)
 
 
@@ -445,7 +446,7 @@ class BalanceController:
         self._com_ref = self._com_ref + self.dt * omega * (xi_ref - self._com_ref)
         tilt_angle = math.acos(max(-1.0, min(1.0, world[2, 2])))
         self.status = BalanceStatus(com, self._velocity.copy(), xi, xi_ref, support, math.degrees(tilt_angle),
-                                    tilt_angle > self.fall_tilt, pelvis, load)
+                                    tilt_angle > self.fall_tilt, pelvis, yaw, load)
 
         # Footwork: swing feet follow a smooth arc between their lift-off and touchdown times.
         feet = {side: self.feet[side].copy() for side in SIDES}

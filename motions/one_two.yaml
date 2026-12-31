@@ -1,0 +1,4 @@
+# Two simple punches make a combination: left, right, and a short pause to regain balance.
+steps:
+  - {do: jab}
+  - {do: cross, pause: 1.0}

@@ -1,7 +1,8 @@
 """Robot boxing: referee, scripted fighters and the match runner.
 
     python -m robotcode.match --headless                      # one match, scorecard in the terminal
-    mjpython -m robotcode.match                               # 3D viewer with a scoreboard (macOS)
+    mjpython -m robotcode.match                               # 3D viewer with a scoreboard (macOS); Enter = replay
+    mjpython -m robotcode.match --replay                      # watch the last match again
     python -m robotcode.match --rounds 1 --seed 3 --report build/match.json
 
 The Referee is the only part that reads simulator state (contacts, body heights). Each
@@ -16,18 +17,21 @@ import math
 import sys
 import time
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 import numpy as np
 
 from .arena import Arena, build_arena
 from .balance import BalanceController
 from .boxing import MoveExecutor, OpponentTracker
-from .config import TASKS_DIR, ConfigError, load_task, load_yaml
+from .config import BUILD_DIR, TASKS_DIR, ConfigError, load_task, load_yaml
 from .hal import SimRobot
 from .humanoid import initial
 from .kicks import KickExecutor
+from .replay import LiveReplay, Recording, ReplayControls
 
 CONTROL_HZ = 100
+LAST_MATCH = BUILD_DIR / "replays" / "last_match.npz"
 
 
 # ---- referee ----------------------------------------------------------------------------
@@ -156,19 +160,17 @@ class Referee:
                     if imp is None or imp.defender != other[0]:
                         imp = self._impacts[limb] = _Impact(mine[0], other[0], now, now, weapon=weapon)
                     imp.last = now
-                    imp.peak = max(imp.peak, abs(float(self._force[0])))
+                    force = abs(float(self._force[0]))
                     target = other[1] if other[1] in (("head", "body", "leg") if kick else ("head", "body")) else "blocked"
-                    if self.RANK[target] > self.RANK[imp.target]:
-                        imp.target = target
+                    if target == "blocked" or force >= self.hit_force:
+                        if self.RANK[target] > self.RANK[imp.target]:
+                            imp.target, imp.peak = target, force
+                        elif target == imp.target:
+                            imp.peak = max(imp.peak, force)
             for geom, part, other in ((con.geom2, b, con.geom1), (con.geom1, a, con.geom2)):
                 if other == self.floor and part and part[1] != "foot":
                     grounded[part[0]] = True
-        for g, imp in list(self._impacts.items()):
-            if now - imp.last > 0.08:                    # contact over: one punch or kick, one event
-                if imp.peak >= self.hit_force or (imp.target == "blocked" and imp.peak >= 0.5 * self.hit_force):
-                    self.events.append(HitEvent(round(imp.start, 3), imp.attacker, imp.defender, imp.target,
-                                                round(imp.peak, 1), imp.weapon))
-                del self._impacts[g]
+        self.finish_impacts(now - 0.08)
         for c in self.corners:
             low = float(d.xpos[self.base[c]][2]) < 0.40
             if grounded[c] or low:
@@ -186,6 +188,16 @@ class Referee:
 
     def down(self, corner: str) -> bool:
         return self._down_since[corner] is not None
+
+    def finish_impacts(self, before: float = math.inf) -> None:
+        """Commit finished contacts as one event per strike, including at the final bell."""
+        for limb, imp in list(self._impacts.items()):
+            if imp.last < before:
+                minimum = self.hit_force * (0.5 if imp.target == "blocked" else 1.0)
+                if imp.peak >= minimum:
+                    self.events.append(HitEvent(round(imp.start, 3), imp.attacker, imp.defender, imp.target,
+                                                round(imp.peak, 1), imp.weapon))
+                del self._impacts[limb]
 
     def score(self, until: float | None = None, since: float = 0.0) -> dict[str, float]:
         pts = {c: 0.0 for c in self.corners}
@@ -413,12 +425,13 @@ class MatchResult:
 
 class Match:
     def __init__(self, match: dict, *, seed: int = 0, viewer: bool = False, realtime: bool = False,
-                 verbose: bool = True, brains: dict | None = None):
+                 verbose: bool = True, brains: dict | None = None, headline=None):
         import mujoco
 
         self._mj = mujoco
         self.cfg = match
         self.verbose = verbose
+        self._headline = headline               # () -> (title, text) to show instead of clock and score
         self.arena = build_arena(match)
         self.model, self.data = self.arena.compile()
         self.n_sub = max(1, round(1.0 / CONTROL_HZ / self.model.opt.timestep))
@@ -434,18 +447,17 @@ class Match:
             brain = (brains or {}).get(corner.name, ScriptedBoxer)      # e.g. a learned policy's adapter
             self.fighters[corner.name] = brain(corner, robot, colours[other], style, seed * 100 + i,
                                                log=self._log if verbose else None)
+        self.watched = list(self.fighters)      # the camera keeps the middle of these in view
         rules = match.get("rules", {})
         self.rounds = int(rules.get("rounds", 3))
         self.round_s = float(rules.get("round_s", 45.0))
         self.realtime = realtime
         self.viewer = None
+        self.replay = LiveReplay(self.model, self.data, meta={"match": match, "seed": seed}, on_frame=self._aim_camera)
+        self._wall0: float | None = None
+        self._sim0 = self._last_sync = 0.0
         if viewer:
-            from mujoco import viewer as mj_viewer
-            self.viewer = mj_viewer.launch_passive(self.model, self.data, show_left_ui=False, show_right_ui=False)
-            cam = self.viewer.cam
-            cam.type = mujoco.mjtCamera.mjCAMERA_FREE
-            cam.lookat[:] = [0.0, 0.0, 0.9]
-            cam.distance, cam.azimuth, cam.elevation = 3.2, 90.0, -12.0
+            self.viewer = _open_ring(self.model, self.data, self.replay.key)
         self._last_events = 0
         self._video = None
 
@@ -475,8 +487,7 @@ class Match:
         if v is None or self.time < v["next"]:
             return
         v["next"] += 1.0 / v["fps"]
-        names = list(self.fighters)
-        mid = np.mean([self.data.body(f"{n}_base").xpos for n in names], axis=0)
+        mid = _between(self.data, self.watched)
         v["cam"].lookat[:] = [mid[0], mid[1], 0.85]
         v["renderer"].update_scene(self.data, v["cam"])
         img = v["renderer"].render()
@@ -495,14 +506,12 @@ class Match:
             except TypeError:                                  # Pillow < 10.1
                 self._font = ImageFont.load_default()
         font = self._font
-        score = self.referee.score()
-        rnd = min(self.rounds, int(self.time // self.round_s) + 1)
-        left = self.round_s - (self.time % self.round_s)
+        clock, score = self._status()
         pil = Image.fromarray(img)
         draw = ImageDraw.Draw(pil)
         draw.rectangle([12, 12, 360, 86], fill=(0, 0, 0))
-        draw.text((24, 18), f"ROUND {rnd}/{self.rounds}   {left:4.1f} s", fill=(255, 255, 255), font=font)
-        draw.text((24, 50), "   ".join(f"{c.upper()} {v:.0f}" for c, v in score.items()), fill=(255, 220, 80), font=font)
+        draw.text((24, 18), clock, fill=(255, 255, 255), font=font)
+        draw.text((24, 50), score, fill=(255, 220, 80), font=font)
         recent = [e for e in self.referee.events if e.target != "blocked" and self.time - e.t < 1.0]
         if recent:
             e = recent[-1]
@@ -556,24 +565,34 @@ class Match:
             return self._sync_viewer()
         return True
 
+    def _aim_camera(self) -> None:
+        with self.viewer.lock():
+            self.viewer.cam.lookat[:2] = _between(self.data, self.watched)[:2]
+
+    def _status(self) -> tuple[str, str]:
+        if self._headline is not None:
+            return self._headline()
+        rnd = min(self.rounds, int(self.time // self.round_s) + 1)
+        left = self.round_s - (self.time % self.round_s)
+        return (f"ROUND {rnd}/{self.rounds}   {left:4.1f} s",
+                "  ".join(f"{c.upper()} {v:.0f}" for c, v in self.referee.score().items()))
+
     def _sync_viewer(self) -> bool:
         if not self.viewer.is_running():
             return False
+        self.replay.capture("   ".join(self._status()))
+        if self.replay.offer(self.viewer):
+            if not self.viewer.is_running():
+                return False
+            self._wall0 = None
         now = time.perf_counter()
-        if not hasattr(self, "_wall0"):
+        if self._wall0 is None:
             self._wall0, self._sim0, self._last_sync = now, self.time, 0.0
         if now - self._last_sync > 1 / 30:
-            with self.viewer.lock():
-                mid = 0.5 * (self.data.body("red_base").xpos + self.data.body("blue_base").xpos) \
-                    if "red" in self.fighters and "blue" in self.fighters else np.zeros(3)
-                self.viewer.cam.lookat[:2] = mid[:2]
-            score = self.referee.score()
-            rnd = min(self.rounds, int(self.time // self.round_s) + 1)
-            left = self.round_s - (self.time % self.round_s)
-            text = "  ".join(f"{c.upper()} {v:.0f}" for c, v in score.items())
+            self._aim_camera()
+            clock, score = self._status()
             # Outside the lock: set_texts waits for the render thread, which needs the lock to draw.
-            self.viewer.set_texts([(None, self._mj.mjtGridPos.mjGRID_TOPLEFT,
-                                    f"ROUND {rnd}/{self.rounds}   {left:4.1f} s", text)])
+            self.viewer.set_texts((None, self._mj.mjtGridPos.mjGRID_TOPLEFT, f"{clock}\nEnter", f"{score}\nreplay"))
             self.viewer.sync()
             self._last_sync = now
         if self.realtime:
@@ -591,7 +610,11 @@ class Match:
                 aborted = True
                 break
         ref = self.referee
-        cards = [ref.score(since=r * self.round_s, until=(r + 1) * self.round_s) for r in range(self.rounds)]
+        ref.finish_impacts()
+        cards = [
+            ref.score(since=r * self.round_s, until=(r + 1) * self.round_s if r + 1 < self.rounds else None)
+            for r in range(self.rounds)
+        ]
         score = ref.score()
         if ref.knockout is not None:
             loser = ref.knockout[1]
@@ -613,6 +636,41 @@ class Match:
             f.robot.close()
         if self.viewer is not None:
             self.viewer.close()
+
+
+def _between(data, corners) -> np.ndarray:
+    return np.mean([data.body(f"{c}_base").xpos for c in corners], axis=0)
+
+
+def _open_ring(model, data, key_callback):
+    import mujoco
+    from mujoco import viewer as mj_viewer
+
+    viewer = mj_viewer.launch_passive(model, data, show_left_ui=False, show_right_ui=False, key_callback=key_callback)
+    cam = viewer.cam
+    cam.type = mujoco.mjtCamera.mjCAMERA_FREE
+    cam.lookat[:] = [0.0, 0.0, 0.9]
+    cam.distance, cam.azimuth, cam.elevation = 3.2, 90.0, -12.0
+    return viewer
+
+
+def watch(path: str) -> None:
+    """Open a saved match in the viewer."""
+    arena = build_arena(Recording.read_meta(path)["match"])
+    model, data = arena.compile()
+    recording = Recording.load(path, model)
+    corners = [c.name for c in arena.corners]
+    controls = ReplayControls()
+    viewer = _open_ring(model, data, controls.key)
+
+    def aim() -> None:
+        with viewer.lock():
+            viewer.cam.lookat[:2] = _between(data, corners)[:2]
+
+    try:
+        controls.play(viewer, model, data, recording, on_frame=aim)
+    finally:
+        viewer.close()
 
 
 def _bench_one(args) -> dict:
@@ -648,7 +706,14 @@ def main(argv=None) -> int:
     parser.add_argument("--report", help="write the result (JSON) to this file")
     parser.add_argument("--bench", type=int, metavar="N", help="run N headless matches (seeds 1..N) and summarise")
     parser.add_argument("--video", help="record the match to this file (.mp4 with ffmpeg, else .gif); implies --headless")
+    parser.add_argument("--replay", nargs="?", const=str(LAST_MATCH), metavar="FILE",
+                        help="watch a saved match again (default: the last one seen in the viewer)")
     args = parser.parse_args(argv)
+    if args.replay:
+        if not Path(args.replay).exists():
+            parser.error(f"no saved match at {args.replay}")
+        watch(args.replay)
+        return 0
     try:
         cfg = load_task(args.match)
     except ConfigError as exc:
@@ -676,19 +741,22 @@ def main(argv=None) -> int:
         return 0
     viewer = not (args.headless or args.video)
     match = Match(cfg, seed=args.seed, viewer=viewer, realtime=viewer and not args.fast, verbose=not args.quiet)
-    if args.video:
-        match.record(args.video)
-    result = match.run()
-    print(result.summary())
-    if args.report:
-        with open(args.report, "w", encoding="utf-8") as fh:
-            json.dump(asdict(result), fh, indent=2, default=str)
-    if viewer and match.viewer is not None and match.viewer.is_running():
-        print("Close the viewer window to exit.", flush=True)
-        while match.viewer.is_running():
-            match.viewer.sync()
-            time.sleep(0.05)
-    match.close()
+    try:
+        if args.video:
+            match.record(args.video)
+        result = match.run()
+        print(result.summary())
+        if args.report:
+            with open(args.report, "w", encoding="utf-8") as fh:
+                json.dump(asdict(result), fh, indent=2, default=str)
+        if viewer and len(match.replay.recording):
+            match.replay.recording.save(LAST_MATCH)
+            if match.viewer.is_running():
+                print("Enter in the window replays the match; close the window to exit.", flush=True)
+                match.replay.linger(match.viewer, "MATCH OVER",
+                                    f"{result.winner.upper()} wins by {result.method}" if result.winner else "DRAW")
+    finally:
+        match.close()
     return 0
 
 

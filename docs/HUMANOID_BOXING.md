@@ -91,6 +91,12 @@ with depth and transformed with the robot's own kinematics and IMU tilt. Head er
 `outboxer` differ in preferred range, aggression, combos and how they react to an incoming punch
 (block or counter). Footwork happens only when clearly needed (every step is time on one foot).
 
+**Taught motions** (`teach/`): the fighter can also follow a person instead of its script. A `Pupil` is a
+`Match` brain that takes joint angles and a place to stand from a `Playback` (a taught motion) or `Live` (the
+puppet). Arms and waist are copied joint by joint within speed limits; the feet walk to where the puppet stands with
+the usual footwork and balance, so a path is followed in steps and slowly. See
+[LEADER_PUPPET_VI.md](LEADER_PUPPET_VI.md).
+
 **Referee**: a glove contact on the opponent's head or torso whose peak force reaches
 `hit_force` is a landed punch (head 2, body 1 point); contact on gloves or arms is blocked. A foot or
 shin counts as a kick (head 2, body 1, leg 1) when its ankle is at least `kick_height` up and the

@@ -16,6 +16,7 @@ import numpy as np
 
 from .hal import SimRobot
 from .legged import is_legged, posture_joints
+from .replay import LiveReplay
 from .scene import Scene, build_scene
 from .stack import RobotStack
 
@@ -107,13 +108,14 @@ class Simulation:
         self.truth = GroundTruth(self.model, self.data, self.scene)
         self.realtime = realtime
         self.viewer = None
+        self.replay = LiveReplay(self.model, self.data, meta={"task": task, "seed": seed})
         self._wall_start = None
         self._sim_start = 0.0
         self._last_sync = 0.0
         if viewer:
             from mujoco import viewer as mj_viewer
             self.viewer = mj_viewer.launch_passive(self.model, self.data, show_left_ui=False,
-                                                   show_right_ui=False)
+                                                   show_right_ui=False, key_callback=self.replay.key)
             self._configure_camera()
 
     @property
@@ -154,9 +156,15 @@ class Simulation:
     def _sync_viewer(self) -> bool:
         if not self.viewer.is_running():
             return False
+        self.replay.capture(self.stack.log_lines[-1][1] if self.stack.log_lines else "")
+        if self.replay.offer(self.viewer):
+            if not self.viewer.is_running():
+                return False
+            self._wall_start = None
         now = time.perf_counter()
         if self._wall_start is None:
             self._wall_start, self._sim_start = now, self.time
+            self.viewer.set_texts((None, self._mj.mjtGridPos.mjGRID_TOPLEFT, "Enter", "replay"))
         if now - self._last_sync > 1 / 30:
             with self.viewer.lock():
                 self._draw_overlays()

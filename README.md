@@ -38,6 +38,11 @@ one full mission headless. No ROS, Docker, GPU, or API key needed.
 
 ## Run
 
+With buttons: double-click `panel.command` in Finder, or run `python -m robotcode.panel`. The page it opens is
+served on this computer only; it starts the robots below, and pauses, replays or restarts them.
+
+From the terminal:
+
 ```bash
 source .venv/bin/activate
 python -m robotcode.cli --dry-run --task "Find the red bottle in the kitchen and bring it to my desk"   # plan only
@@ -73,6 +78,30 @@ python -m robotcode.match --bench 12 --rounds 1      # 12 matches in parallel + 
 python -m robotcode.match --rounds 1 --video build/video/match.mp4   # record (offscreen, no display needed)
 pip install -e '.[rl]' && python scripts/train_boxing.py --timesteps 200000   # learn tactics with PPO
 ```
+
+**Replay**: press Enter in any viewer window to see the last seconds again, or, once it is over, all of
+it (Space pauses, arrows jump and change speed, Enter leaves). Space also holds the live simulation. `mjpython -m robotcode.match --replay`
+opens the last match watched.
+
+Teaching by hand: a small puppet of the robot's upper body, moved by a person, streams its joint angles; the
+robot follows live, or learns a motion from a few demonstrations. Taught motions are combined in YAML
+(`motions/`). The puppet has not been built yet: `--sim` puts a simulated person and simulated servos in its place.
+
+```bash
+mjpython -m robotcode.teach mirror --sim cross        # the humanoid copies the puppet live
+mjpython -m robotcode.teach play circle_and_box       # taught footwork and taught punches, combined
+mjpython -m robotcode.teach play pick_bottle          # the household robot repeats a taught grasp
+python -m robotcode.teach list                        # everything taught so far
+```
+
+The same motions on real servo motors (written and tested against simulated servos only, no hardware yet):
+
+```bash
+python -m robotcode.real play one_two --sim           # leave out --sim once the desk robot exists
+```
+
+Parts, wiring and operation are in the [puppet guide](docs/LEADER_PUPPET_VI.md).
+The [3D printing guide](hardware/PRINT_VI.md) lists STL, STEP and assembly files for both the 13-servo puppet and the 10-servo desk robot. Both guides are in Vietnamese.
 
 Optional LLM planner (writes a JSON plan of skill calls that is validated
 before anything moves): `pip install -e '.[llm]'`, set `OPENAI_API_KEY`, add
@@ -173,6 +202,15 @@ src/robotcode/
   boxing.py        punches, arm IK, opponent tracker     arena.py           ring + namespaced robots
   match.py         referee, scripted boxer, matches      kicks.py           front kick, low kick
   rl/boxing_env.py Gymnasium env (tactics)               mjx/stepping_env.py  MJX env skeleton (stepping)
+  replay.py        viewer replay (Enter)                 panel.py, .html    control panel with buttons
+  teach/bus.py     Feetech servo bus, simulated servos
+  teach/leader.py  puppet: servos -> joint angles        teach/record.py    hands-free recording
+  teach/motion.py  learning, combining motions           teach/library.py   motions/ loader with speed limits
+  teach/follow.py  the humanoid follows a source         teach/rover.py     the household robot does
+  teach/person.py, lessons.py   simulated teacher        teach/__main__.py  command line
+leaders/           hand-moved puppets (servo IDs)       motions/           taught and combined motions
+hardware/          printable frames, assembly CAD and print instructions
+followers/         real robots (servo IDs, limits)      src/robotcode/real/   commands for their motors
 scripts/train_boxing.py   PPO training / evaluation
 tests/             unit, physics, sensor, legged-robot and mission tests
 tasks/ablation/    the same task with sensors switched off (to measure what they buy)

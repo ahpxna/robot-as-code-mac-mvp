@@ -1,4 +1,5 @@
 .venv/
+.venv-cad/
 __pycache__/
 *.pyc
 *.egg-info/
@@ -7,3 +8,5 @@ __pycache__/
 artifacts/
 build/
 MUJOCO_LOG.TXT
+leaders/*.calibration.json
+followers/*.calibration.json

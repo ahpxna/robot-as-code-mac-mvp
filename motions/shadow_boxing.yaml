@@ -1,0 +1,5 @@
+# A combination of combinations: zigzag in, three quick combinations, zigzag back out on the other side.
+steps:
+  - {do: zigzag}
+  - {do: one_two, repeat: 3}
+  - {do: circle, mirror: true}

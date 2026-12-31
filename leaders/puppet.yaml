@@ -1,0 +1,31 @@
+# The puppet: a small copy of the robot's upper body that you move by hand. Every joint is an
+# STS3215 servo with its motor switched off, used only as an angle sensor. All servos hang on one
+# data wire. Build instructions: docs/LEADER_PUPPET_VI.md
+name: puppet
+baud: 1000000
+robot: humanoid_boxer             # the arms have this robot's joints, so angles carry over 1:1
+
+# servo: ID on the bus. positive: which way the joint has to move for a growing angle (asked for
+# during calibration, so a servo may be mounted either way round). Range is the frame travel in degrees.
+joints:
+  R_shoulder_pitch: {servo: 1, positive: "raise the right arm forwards", range: [-60, 170]}
+  R_shoulder_roll:  {servo: 2, positive: "raise the right arm sideways, away from the body", range: [-16, 100]}
+  R_shoulder_yaw:   {servo: 3, positive: "bend the right elbow 90 deg, then turn the forearm away from the body", range: [-38, 90]}
+  R_elbow:          {servo: 4, positive: "bend the right elbow", range: [0, 128]}
+  trigger:          {servo: 5, positive: "squeeze the trigger completely", range: [0, 28]}
+  L_shoulder_pitch: {servo: 6, positive: "raise the left arm forwards", range: [-60, 170]}
+  L_shoulder_roll:  {servo: 7, positive: "raise the left arm sideways, away from the body", range: [-20, 100]}
+  L_shoulder_yaw:   {servo: 8, positive: "bend the left elbow 90 deg, then turn the forearm away from the body", range: [-60, 90]}
+  L_elbow:          {servo: 9, positive: "bend the left elbow", range: [0, 128]}
+  waist_yaw:        {servo: 10, positive: "turn the chest to its left", range: [-60, 60]}
+  # The arm under the puppet that measures where it stands on the table. at_zero: angle (deg) in the
+  # calibration pose: first link straight ahead, second link square to the left, puppet facing ahead.
+  # The 170 mm glide plate rides under the second link; servo 13 turns the deck above it.
+  # See hardware/PRINT_VI.md for the table clearance and taught-motion start poses.
+  table_1:          {servo: 11, positive: "swing the first table link to the left", at_zero: 0, range: [-75, 105]}
+  table_2:          {servo: 12, positive: "swing the second table link to the left", at_zero: 90, range: [22, 138]}
+  table_3:          {servo: 13, positive: "turn the whole puppet to its left", at_zero: -90, range: [-235, 20]}
+
+table:
+  links: [0.15, 0.15]             # m, axis to axis
+  scale: 5.0                      # 1 cm on the table = 5 cm for the robot

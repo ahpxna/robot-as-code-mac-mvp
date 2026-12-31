@@ -21,12 +21,20 @@ llm = ["openai>=1.40"]
 vision = ["torch>=2.2", "transformers>=4.45"]
 # Reinforcement learning (boxing tactics on top of the humanoid controller): scripts/train_boxing.py
 rl = ["gymnasium>=1.0", "stable-baselines3>=2.3"]
+# The hand-moved puppet (servos on a USB adapter): python -m robotcode.teach
+leader = ["pyserial>=3.5"]
 
 [project.scripts]
 robot-mvp = "robotcode.cli:main"
 robot-eval = "robotcode.evaluate:main"
 robot-perception-bench = "robotcode.perception_bench:main"
 robot-boxing = "robotcode.match:main"
+robot-real = "robotcode.real.__main__:main"
+robot-panel = "robotcode.panel:main"
+robot-teach = "robotcode.teach.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+robotcode = ["panel.html"]

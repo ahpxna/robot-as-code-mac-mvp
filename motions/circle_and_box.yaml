@@ -1,0 +1,5 @@
+# Feet from one motion, arms from another: walk a circle while boxing.
+steps:
+  - together:
+      - {do: circle}
+      - {do: one_two, repeat: 14}
