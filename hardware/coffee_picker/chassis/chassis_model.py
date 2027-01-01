@@ -8,6 +8,17 @@ import xml.etree.ElementTree as ET
 import mujoco
 import numpy as np
 
+if __package__:
+    from .stability import (
+        BODY_ITEMS, CORNER_MASSES, PAYLOAD_POSITION,
+        centre_of_gravity, leg_mass_items, mass_table, rotation_y, wheel_positions,
+    )
+else:
+    from stability import (
+        BODY_ITEMS, CORNER_MASSES, PAYLOAD_POSITION,
+        centre_of_gravity, leg_mass_items, mass_table, rotation_y, wheel_positions,
+    )
+
 
 ARM_LENGTH = 0.350
 ARM_LIMIT_DEG = 36.9
@@ -34,7 +45,9 @@ DRIVE_TORQUE_LIMIT = 160.0
 DRIVE_SPEED_LIMIT = 0.83 / WHEEL_RADIUS
 DRIVE_KV = 300.0
 
-CHASSIS_MASS = 180.0
+CHASSIS_MASS = (
+    sum(m for _, m, _ in BODY_ITEMS) + 4 * sum(CORNER_MASSES.values())
+)
 PAYLOAD_LIMIT = 50.0
 
 GRAVITY = 9.81
@@ -42,16 +55,10 @@ TIMESTEP = 0.001
 
 LEG_ORDER = ("FL", "FR", "RL", "RR")
 
-FRAME_MASS = 60.0
-BATTERY_MASS = 20.0
-ELECTRONICS_MASS = 10.0
-DECK_MASS = 10.0
-
-ARM_MASS = 5.0
-UPPER_ARM_MASS = 1.0
-HOUSING_MASS = 2.0
-STEER_MASS = 4.0
-WHEEL_MASS = 8.0
+SPRUNG_CORNER_ITEMS = ("coilover", "slider_rail", "linear_actuator")
+SPRUNG_MASS = sum(m for _, m, _ in BODY_ITEMS) + 4 * sum(
+    CORNER_MASSES[k] for k in SPRUNG_CORNER_ITEMS
+)
 
 TYRE_GEOM = "cylinder"
 
@@ -101,18 +108,15 @@ def _box(
     )
 
 
-def _inertial(
-    parent: ET.Element,
-    mass: float,
-    pos: tuple[float, float, float],
-    diagonal: tuple[float, float, float],
-) -> None:
+def _mass_proxy(parent, name, mass, pos, half_size=None):
+    # Inertia only: no rendered or collidable geometry. Use the existing
+    # box dimensions where available; other items are compact mass lumps.
     _add(
-        parent,
-        "inertial",
-        pos=_vec(*pos),
-        mass=f"{mass:.10g}",
-        diaginertia=_vec(*diagonal),
+        parent, "geom", name=f"mass_{name}",
+        type="sphere" if half_size is None else "box",
+        size="0.025" if half_size is None else _vec(*half_size),
+        pos=_vec(*pos), mass=mass,
+        contype="0", conaffinity="0", rgba="0 0 0 0", group="5",
     )
 
 
@@ -272,6 +276,7 @@ def _corner(
     name: str,
     height: float,
     friction: float,
+    payload_kg: float,
 ) -> None:
     x_sign, y_sign = CORNER_SIGNS[name]
 
@@ -304,7 +309,7 @@ def _corner(
         f"{name}_arm_geom",
         (arm_direction * ARM_LENGTH / 2, 0, 0),
         (ARM_LENGTH / 2, 0.045, 0.020),
-        ARM_MASS,
+        CORNER_MASSES["lower_arm"],
         collision=False,
     )
 
@@ -334,13 +339,6 @@ def _corner(
         joint2=f"{name}_upright",
         polycoef="0 -1 0 0 0",
         solref="0.01 1",
-    )
-
-    _inertial(
-        housing,
-        HOUSING_MASS + UPPER_ARM_MASS,
-        (-arm_direction * 0.030, 0, 0.045),
-        (0.025, 0.035, 0.025),
     )
 
     _box(
@@ -379,13 +377,6 @@ def _corner(
         armature="0.05",
     )
 
-    _inertial(
-        steer,
-        STEER_MASS,
-        (0, -y_sign * 0.075, 0.080),
-        (0.045, 0.045, 0.035),
-    )
-
     wheel = _add(
         steer,
         "body",
@@ -410,7 +401,7 @@ def _corner(
         type=TYRE_GEOM,
         size=_vec(WHEEL_RADIUS, WHEEL_HALF_WIDTH),
         euler="90 0 0",
-        mass=WHEEL_MASS,
+        mass=CORNER_MASSES["wheel_tyre"],
         friction=_vec(friction, 0.01, 0.001),
         condim="4",
         solref=CONTACT_SOLREF,
@@ -428,15 +419,38 @@ def _corner(
     )
 
     q0 = _height_to_q(height)
+    pivot = np.array([pivot_x, y_sign * PIVOT_Y, 0.0])
+    arm_rotation = rotation_y(arm_axis_y * q0)
+    outer = pivot + arm_rotation @ np.array(
+        [arm_direction * ARM_LENGTH, 0, 0]
+    )
+    hub = outer + np.array([x_sign * WHEEL_OFFSET_X, 0, WHEEL_OFFSET_Z])
+
+    # The model has no independent upper-arm/slider/coilover bodies.
+    # Match their mass centroids in the selected static configuration.
+    for item in leg_mass_items(LEG_ORDER.index(name), q0):
+        key = item.name[len(name) + 1:]
+        if key in ("lower_arm", "wheel_tyre"):
+            continue
+        if key in ("upper_arm", "torque_shaft_lever"):
+            parent = arm
+            pos = arm_rotation.T @ (item.position - pivot)
+        elif key in ("housing", "steering_motor_gear"):
+            parent, pos = housing, item.position - outer
+        elif key in ("fork", "drive_motor_brake"):
+            parent, pos = steer, item.position - hub
+        else:
+            assert key in SPRUNG_CORNER_ITEMS
+            parent, pos = world_body, item.position
+        half_size = (
+            (ARM_LENGTH / 2, 0.045, 0.020) if key == "upper_arm" else None
+        )
+        _mass_proxy(parent, item.name, item.mass, pos, half_size)
+
     effective_radius = ARM_LENGTH * math.cos(q0)
     stiffness = WHEEL_RATE * effective_radius**2
 
-    sprung_corner_mass = (
-        FRAME_MASS
-        + BATTERY_MASS
-        + ELECTRONICS_MASS
-        + DECK_MASS
-    ) / 4.0
+    sprung_corner_mass = (SPRUNG_MASS + payload_kg) / 4.0
 
     rotational_inertia = (
         sprung_corner_mass * effective_radius**2
@@ -638,7 +652,7 @@ def build_xml(
         "central_frame",
         (0, 0, -0.015),
         (0.300, 0.125, 0.150),
-        FRAME_MASS,
+        0.0,
     )
 
     for side in (-1, 1):
@@ -647,7 +661,7 @@ def build_xml(
             f"battery_{'left' if side > 0 else 'right'}",
             (0, side * 0.2175, -0.1095),
             (0.150, 0.0625, 0.0845),
-            BATTERY_MASS / 2,
+            0.0,
         )
 
     _box(
@@ -655,7 +669,7 @@ def build_xml(
         "electronics",
         (-0.2125, 0, -0.1125),
         (0.0775, 0.120, 0.0725),
-        ELECTRONICS_MASS,
+        0.0,
     )
 
     _box(
@@ -663,7 +677,7 @@ def build_xml(
         "payload_deck",
         (0, 0, 0.165),
         (0.280, 0.150, 0.010),
-        DECK_MASS,
+        0.0,
     )
 
     if payload_kg > 0:
@@ -672,8 +686,21 @@ def build_xml(
             "payload",
             (0, 0, 0.200),
             (0.250, 0.130, 0.025),
-            payload_kg,
+            0.0,
         )
+        _mass_proxy(
+            body, "payload", payload_kg,
+            PAYLOAD_POSITION, (0.250, 0.130, 0.025),
+        )
+
+    for name, mass, position in BODY_ITEMS:
+        geom_name = "central_frame" if name == "tunnel_frame" else name
+        geom = body.find(f"./geom[@name='{geom_name}']")
+        half_size = (
+            tuple(map(float, geom.attrib["size"].split()))
+            if geom is not None else None
+        )
+        _mass_proxy(body, name, mass, position, half_size)
 
     _add(
         body,
@@ -711,6 +738,7 @@ def build_xml(
             name,
             float(height),
             friction,
+            payload_kg,
         )
 
     return ET.tostring(root, encoding="unicode")
@@ -952,7 +980,77 @@ def _terrain_self_check() -> None:
     )
 
 
+def _mass_self_check() -> None:
+    """Compare compiled MuJoCo mass and centroids with stability.py."""
+    for heights in (
+        STATIC_HEIGHT_MIN, 0.0, STATIC_HEIGHT_MAX,
+        (-0.174, 0.126, 0.050, -0.100),
+    ):
+        q = np.arcsin(_leg_height_values(heights) / ARM_LENGTH)
+        for payload in (0.0, 50.0):
+            model = mujoco.MjModel.from_xml_string(
+                build_xml(leg_heights=heights, payload_kg=payload)
+            )
+            data = mujoco.MjData(model)
+            _initialize_pose(model, data, heights)
+            items = mass_table(q, payload=bool(payload))
+            mass, cog = centre_of_gravity(items)
+            chassis = model.body("chassis").id
+            origin = data.xpos[chassis]
+            actual_cog = np.average(
+                data.xipos, axis=0, weights=model.body_mass
+            ) - origin
+
+            np.testing.assert_allclose(
+                model.body_mass.sum(), 211.0 + payload, rtol=0, atol=1e-7
+            )
+            np.testing.assert_allclose(
+                model.body_mass.sum(), mass, rtol=0, atol=1e-7
+            )
+            np.testing.assert_allclose(
+                actual_cog, cog, rtol=0, atol=1e-7
+            )
+            np.testing.assert_allclose(
+                model.body_mass[chassis], 97.0 + payload, rtol=0, atol=1e-7
+            )
+
+            for name, hub in zip(LEG_ORDER, wheel_positions(q)):
+                for suffix, expected in (
+                    ("lower_arm", 7.5), ("housing", 6.5),
+                    ("steer", 8.5), ("wheel", 6.0),
+                ):
+                    body_id = model.body(f"{name}_{suffix}").id
+                    np.testing.assert_allclose(
+                        model.body_mass[body_id], expected, rtol=0, atol=1e-7
+                    )
+                np.testing.assert_allclose(
+                    data.xpos[model.body(f"{name}_wheel").id] - origin,
+                    hub, rtol=0, atol=1e-7,
+                )
+
+            for item in items:
+                if item.name.endswith("_lower_arm"):
+                    geom_name = item.name[:-len("_lower_arm")] + "_arm_geom"
+                elif item.name.endswith("_wheel_tyre"):
+                    geom_name = item.name[:-len("_wheel_tyre")] + "_tyre"
+                elif item.name == "payload_50kg":
+                    geom_name = "mass_payload"
+                else:
+                    geom_name = f"mass_{item.name}"
+                geom_id = model.geom(geom_name).id
+                np.testing.assert_allclose(
+                    data.geom_xpos[geom_id] - origin,
+                    item.position, rtol=0, atol=1e-7,
+                )
+                if geom_name.startswith("mass_"):
+                    assert model.geom_contype[geom_id] == 0
+                    assert model.geom_conaffinity[geom_id] == 0
+
+    print("Mass self-check passed (8 static configurations).")
+
+
 if __name__ == "__main__":
+    _mass_self_check()
     _terrain_self_check()
     _stand_test(STATIC_HEIGHT_MAX, "Lowest ride height")
     _stand_test(STATIC_HEIGHT_MIN, "Highest ride height")
