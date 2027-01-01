@@ -659,3 +659,6 @@ def say(ctx, message: str):
     ctx.log(f"ROBOT SAYS: {message}")
     return SkillResult(True, message)
     yield  # pragma: no cover
+
+
+from . import harvest as _harvest  # noqa: E402,F401  (registers its skill; it needs the names above)

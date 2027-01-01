@@ -78,6 +78,8 @@ class RobotStack:
             caps.add("perceive")
         if self.arm and self.gripper:
             caps.add("manipulate")
+        if "harvester" in self.spec:
+            caps.add("harvest")
         if "fold" in self.spec["base"].get("postures", {}):
             caps.add("transform")
         return caps

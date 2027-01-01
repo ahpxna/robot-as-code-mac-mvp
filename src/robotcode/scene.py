@@ -16,6 +16,7 @@ import numpy as np
 from .config import BUILD_DIR, ConfigError, load_catalog, load_robot, load_world
 from .description import el, mount_height, robot_mjcf
 from .mapping import PriorMap, get_prior_map
+from .orchard import Orchard, grow
 
 APPROACH_CLEARANCE = 0.42      # free space needed in front of a surface edge for a robot to stand
 DEFAULT_MAX_DEPTH = 0.28       # how far from an accessible edge a spawned object may lie
@@ -42,6 +43,7 @@ class Scene:
     objects: list[ObjectSpawn]
     robot_pose: tuple[float, float, float]
     xml: str
+    orchard: Orchard | None = None
 
     def compile(self):
         import mujoco
@@ -174,6 +176,13 @@ def build_scene(task: dict, *, seed: int = 0, write: bool = True) -> Scene:
     worldbody = root.find("worldbody")
     for spawn in spawns:
         worldbody.append(object_body(spawn, catalog))
+    orchard = grow(world, rng) if "orchard" in world else None
+    if orchard:
+        worldbody.extend(orchard.bodies)
+        equality = root.find("equality")
+        if equality is None:
+            equality = ET.SubElement(root, "equality")
+        equality.extend(orchard.equalities)
     # Unmapped static clutter: physically present, absent from the robot's prior map.
     for i, obs in enumerate(task.get("obstacles", [])):
         el(worldbody, "geom", name=obs.get("name", f"obstacle_{i}"), type=obs.get("type", "box"),
@@ -184,4 +193,4 @@ def build_scene(task: dict, *, seed: int = 0, write: bool = True) -> Scene:
         out = BUILD_DIR / "scenes"
         out.mkdir(parents=True, exist_ok=True)
         (out / f"{task.get('name', 'scene')}_seed{seed}.xml").write_text(xml, encoding="utf-8")
-    return Scene(task, seed, robot_spec, world, prior, catalog, spawns, pose, xml)
+    return Scene(task, seed, robot_spec, world, prior, catalog, spawns, pose, xml, orchard)

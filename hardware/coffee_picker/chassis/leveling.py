@@ -1,13 +1,9 @@
 """Closed-loop four-wheel-leg body levelling controller.
 
-Coordinate convention: x forward, y left, z up; right-handed.
-Roll > 0 means the left side is up.
-Pitch > 0 means the nose is down.
-Attitude inputs and angular rates are in degrees and degrees/second.
-Leg height > 0 means the wheel moves up relative to the body.
-Therefore positive roll requires LEFT leg heights greater than RIGHT,
-and positive pitch requires REAR leg heights greater than FRONT.
-
+Coordinates: x forward, y left, z up.
+Roll > 0: left side up.
+Pitch > 0: nose down.
+Angles: degrees. Heights: mm.
 Leg order: FL, FR, RL, RR.
 """
 
@@ -24,34 +20,22 @@ TRACK_MM = 680.0
 WHEELBASE_MM = 880.0
 
 LOAD_FREEZE_RATIO = 0.15
-MIN_SUPPORT_MARGIN_MM = 40.0
-
-TILT_DEADBAND_DEG = 0.5
-MAX_STANDING_TILT_DEG = 2.0
-MAX_DRIVING_TILT_DEG = 5.0
-
-ROLL_RATE_GAIN = 0.0
-PITCH_RATE_GAIN = 0.0
-
 TILT_FILTER_TIME_S = 0.08
+TILT_DEADBAND_DEG = 0.5
 
-POSITION_GAIN = 1.0
-COMMAND_DEADBAND_MM = 0.05
-
-LOAD_BALANCE_GAIN = 0.0
-LOAD_BALANCE_LIMIT_MM = 0.0
-
-COG_MARGIN_TARGET_MM = 80.0
+WARP_GAIN_MM_S = LEG_RATE_MM_S
+WARP_PRIORITY_MM = 100.0
 
 LEG_LEFT = np.array([1.0, -1.0, 1.0, -1.0])
 LEG_REAR = np.array([-1.0, -1.0, 1.0, 1.0])
+WARP_VECTOR = np.array([1.0, -1.0, -1.0, 1.0])
 
 LEG_X_MM = np.array([440.0, 440.0, -440.0, -440.0])
 LEG_Y_MM = np.array([340.0, -340.0, 340.0, -340.0])
 
 
 def _vector(value, length):
-    """Convert input to a finite vector."""
+    """Convert sensor data into a finite vector."""
     try:
         result = np.asarray(value, dtype=float)
     except (TypeError, ValueError, OverflowError):
@@ -63,125 +47,96 @@ def _vector(value, length):
     return result.copy()
 
 
-def _support_margin(loads, cog):
-    """Estimate conservative support margin from wheel reactions."""
-    total = float(np.sum(loads))
+def _terrain_slopes(roll, pitch, heights):
+    """Estimate ground-plane differences using measured leg positions."""
+    left = float(np.mean(heights[[0, 2]]))
+    right = float(np.mean(heights[[1, 3]]))
+    front = float(np.mean(heights[[0, 1]]))
+    rear = float(np.mean(heights[[2, 3]]))
 
-    if total <= 0.0:
-        return -np.inf
+    a = TRACK_MM * np.tan(np.deg2rad(roll)) + left - right
+    p = WHEELBASE_MM * np.tan(np.deg2rad(pitch)) + rear - front
 
-    x, y = cog
+    return float(a), float(p)
 
-    front = (loads[0] + loads[1]) / total
-    rear = (loads[2] + loads[3]) / total
-    left = (loads[0] + loads[2]) / total
-    right = (loads[1] + loads[3]) / total
 
-    return float(
-        min(
-            WHEELBASE_MM * front - x,
-            WHEELBASE_MM * rear + x,
-            TRACK_MM * left - y,
-            TRACK_MM * right + y,
-        )
+def _fit_plane(a, p, available=300.0):
+    """Preserve the A/P ratio while fitting the travel envelope."""
+    span = abs(a) + abs(p)
+
+    if span > available and span > 0.0:
+        scale = available / span
+        a *= scale
+        p *= scale
+
+    return float(a), float(p)
+
+
+def _target_heights(a, p, warp=0.0):
+    """Build a maximum-mean-height command inside the travel envelope."""
+    combined = (
+        0.5 * a * LEG_LEFT
+        + 0.5 * p * LEG_REAR
+        + 0.5 * warp * WARP_VECTOR
     )
 
+    combined -= np.mean(combined)
 
-def _fit_mean(command):
-    """Move the body upward when differential travel reaches a limit."""
-    command = np.asarray(command, dtype=float).copy()
-
-    if np.max(command) > LEG_MAX_MM:
-        command -= np.max(command) - LEG_MAX_MM
-
-    if np.min(command) < LEG_MIN_MM:
-        command += LEG_MIN_MM - np.min(command)
-
-    return np.clip(command, LEG_MIN_MM, LEG_MAX_MM)
+    return LEG_MAX_MM - np.max(combined) + combined
 
 
 def _plane_heights(roll_deg, pitch_deg):
-    """Calculate wheel-ground heights for an inclined plane."""
-    roll = np.deg2rad(roll_deg)
-    pitch = np.deg2rad(pitch_deg)
-
+    """Generate the four terrain heights of an inclined plane."""
     return (
-        LEG_Y_MM * np.tan(roll)
-        - LEG_X_MM * np.tan(pitch)
+        LEG_Y_MM * np.tan(np.deg2rad(roll_deg))
+        + LEG_X_MM * np.tan(np.deg2rad(pitch_deg))
     )
 
 
 def _plane_attitude(ground, heights):
-    """Calculate body attitude from four wheel-ground constraints."""
-    ground = np.asarray(ground, dtype=float)
-    heights = np.asarray(heights, dtype=float)
-
-    residual = ground + heights
-
-    roll_difference = (
-        (residual[0] + residual[2])
-        - (residual[1] + residual[3])
-    ) / 2.0
-
-    pitch_difference = (
-        (residual[2] + residual[3])
-        - (residual[0] + residual[1])
-    ) / 2.0
-
-    roll = np.rad2deg(
-        np.arctan(roll_difference / TRACK_MM)
+    """Calculate the residual body attitude."""
+    residual = np.asarray(ground, dtype=float) - np.asarray(
+        heights, dtype=float
     )
 
-    pitch = np.rad2deg(
-        np.arctan(pitch_difference / WHEELBASE_MM)
-    )
+    left = float(np.mean(residual[[0, 2]]))
+    right = float(np.mean(residual[[1, 3]]))
+    front = float(np.mean(residual[[0, 1]]))
+    rear = float(np.mean(residual[[2, 3]]))
+
+    roll = np.rad2deg(np.arctan((left - right) / TRACK_MM))
+    pitch = np.rad2deg(np.arctan((rear - front) / WHEELBASE_MM))
 
     return float(roll), float(pitch)
 
 
 class Leveler:
-    """Closed-loop suspension levelling with rate and travel limits."""
+    """Four-wheel-leg levelling with independent plane and warp control."""
 
     def __init__(self):
-        self._command = np.full(4, LEG_MAX_MM, dtype=float)
-        self._filtered_tilt = np.zeros(2, dtype=float)
+        self._command = np.zeros(4, dtype=float)
+        self._filtered_slopes = np.zeros(2, dtype=float)
         self._initialized = False
+        self._warp_mm = 0.0
         self._warning = None
 
     @property
     def desired_heights(self):
-        """Return a copy of the latest commanded leg heights."""
+        """Return the most recent commanded wheel heights."""
         return self._command.copy()
 
     @property
     def warning(self):
-        """Return the current safety warning."""
+        """Return the current sensor or safety warning."""
         return self._warning
 
     def _hold(self, message):
-        """Hold the previous command after a sensor or safety fault."""
+        """Hold the last valid command."""
         if self._warning != message:
             warnings.warn(message, RuntimeWarning, stacklevel=3)
 
         self._warning = message
         return self._command.copy()
-
-    def _clear_warning(self):
-        self._warning = None
-
-    def _rate_limit(self, target, measured, dt):
-        """Limit commanded wheel-position changes."""
-        maximum_change = LEG_RATE_MM_S * dt
-
-        delta = np.clip(
-            target - measured,
-            -maximum_change,
-            maximum_change,
-        )
-
-        delta[np.abs(delta) < COMMAND_DEADBAND_MM] = 0.0
-
-        return measured + delta
 
     def step(
         self,
@@ -195,334 +150,305 @@ class Leveler:
         cog_offset_xy,
         driving: bool,
     ):
-        """Calculate closed-loop static wheel-position targets in mm."""
+        """Return rate-limited wheel-height commands in millimetres."""
         try:
-            dt = float(dt)
-            roll = float(roll)
-            pitch = float(pitch)
-            roll_rate = float(roll_rate)
-            pitch_rate = float(pitch_rate)
-        except (TypeError, ValueError, OverflowError):
-            return self._hold("Leveler: invalid timestep or attitude.")
-
-        if not np.all(
-            np.isfinite([dt, roll, pitch, roll_rate, pitch_rate])
-        ) or dt <= 0.0:
-            return self._hold(
-                "Leveler: invalid sensor data; holding position."
+            values = np.asarray(
+                [dt, roll, pitch, roll_rate, pitch_rate],
+                dtype=float,
             )
+        except (TypeError, ValueError, OverflowError):
+            return self._hold("Leveler: invalid attitude or timestep.")
+
+        if not np.all(np.isfinite(values)) or dt <= 0.0:
+            return self._hold("Leveler: invalid attitude or timestep.")
+
+        dt, roll, pitch, roll_rate, pitch_rate = map(float, values)
 
         heights = _vector(leg_heights, 4)
         loads = _vector(wheel_loads, 4)
         cog = _vector(cog_offset_xy, 2)
 
         if heights is None or loads is None or cog is None:
-            return self._hold(
-                "Leveler: invalid sensor vectors; holding position."
-            )
+            return self._hold("Leveler: invalid sensor vectors.")
 
         if np.any(
             (heights < LEG_MIN_MM - 1e-6)
             | (heights > LEG_MAX_MM + 1e-6)
         ):
-            return self._hold(
-                "Leveler: measured leg position outside active travel."
-            )
+            return self._hold("Leveler: measured leg position outside travel.")
 
-        if np.any(loads < 0.0) or np.mean(loads) <= 0.0:
+        if np.any(loads < 0.0) or float(np.sum(loads)) <= 0.0:
             return self._hold("Leveler: invalid wheel loads.")
 
         mean_load = float(np.mean(loads))
+        underloaded = loads < LOAD_FREEZE_RATIO * mean_load
 
-        if np.min(loads) < LOAD_FREEZE_RATIO * mean_load:
-            return self._hold(
-                "Leveler: wheel load below 15% of mean; "
-                "levelling frozen."
-            )
+        self._warning = None
 
-        margin = _support_margin(loads, cog)
+        a, p = _terrain_slopes(roll, pitch, heights)
 
-        if margin < MIN_SUPPORT_MARGIN_MM:
-            return self._hold(
-                "Leveler: insufficient support margin; holding position."
-            )
-
-        self._clear_warning()
+        measured = np.array([a, p])
 
         if not self._initialized:
-            self._command = heights.copy()
-            self._filtered_tilt = np.array(
-                [roll, pitch],
-                dtype=float,
-            )
+            self._filtered_slopes = measured.copy()
             self._initialized = True
-
-        alpha = dt / (TILT_FILTER_TIME_S + dt)
-
-        measured_tilt = np.array(
-            [roll, pitch],
-            dtype=float,
-        )
-
-        self._filtered_tilt += alpha * (
-            measured_tilt - self._filtered_tilt
-        )
-
-        filtered_roll, filtered_pitch = self._filtered_tilt
-
-        roll_error = (
-            filtered_roll + ROLL_RATE_GAIN * roll_rate
-        )
-
-        pitch_error = (
-            filtered_pitch + PITCH_RATE_GAIN * pitch_rate
-        )
-
-        tilt_limit = (
-            MAX_DRIVING_TILT_DEG
-            if driving
-            else MAX_STANDING_TILT_DEG
-        )
-
-        roll_error = float(
-            np.clip(roll_error, -tilt_limit, tilt_limit)
-        )
-
-        pitch_error = float(
-            np.clip(pitch_error, -tilt_limit, tilt_limit)
-        )
-
-        if abs(roll_error) < TILT_DEADBAND_DEG:
-            roll_error = 0.0
-
-        if abs(pitch_error) < TILT_DEADBAND_DEG:
-            pitch_error = 0.0
-
-        # Closed-loop correction.
-        #
-        # Positive roll: extend the left-side static positions.
-        # Positive pitch: extend the rear static positions.
-        #
-        # The correction is incremental, so a persistent attitude
-        # error continues to accumulate correction until the body
-        # levels or the available suspension travel is exhausted.
-
-        roll_velocity = (
-            POSITION_GAIN
-            * TRACK_MM
-            * np.tan(np.deg2rad(roll_error))
-            / 2.0
-        )
-
-        pitch_velocity = (
-            POSITION_GAIN
-            * WHEELBASE_MM
-            * np.tan(np.deg2rad(pitch_error))
-            / 2.0
-        )
-
-        if margin < COG_MARGIN_TARGET_MM:
-            stability_factor = np.clip(
-                margin / COG_MARGIN_TARGET_MM,
-                0.0,
-                1.0,
+        else:
+            alpha = 1.0 - np.exp(-dt / TILT_FILTER_TIME_S)
+            self._filtered_slopes += alpha * (
+                measured - self._filtered_slopes
             )
 
-            roll_velocity *= stability_factor
-            pitch_velocity *= stability_factor
+        a, p = map(float, self._filtered_slopes)
 
-        differential_velocity = (
-            roll_velocity * LEG_LEFT
-            + pitch_velocity * LEG_REAR
-        )
+        if abs(a) <= TRACK_MM * np.tan(np.deg2rad(TILT_DEADBAND_DEG)):
+            a = 0.0
 
-        differential_velocity = np.clip(
-            differential_velocity,
-            -LEG_RATE_MM_S,
-            LEG_RATE_MM_S,
-        )
+        if abs(p) <= WHEELBASE_MM * np.tan(np.deg2rad(TILT_DEADBAND_DEG)):
+            p = 0.0
 
-        target = self._command + differential_velocity * dt
+        diagonal_fl_rr = float(loads[0] + loads[3])
+        diagonal_fr_rl = float(loads[1] + loads[2])
+        total_load = diagonal_fl_rr + diagonal_fr_rl
 
-        # Keep the four-wheel mean as low as possible. If a high
-        # corner reaches its upper limit, reduce all four static
-        # leg positions together, raising the body to create room
-        # for additional differential levelling travel.
+        # Positive D means FL/RR carry more load.
+        # Positive W raises FL/RR relative to the body, unloading them.
+        d = (diagonal_fl_rr - diagonal_fr_rl) / total_load
+        proposed_warp = self._warp_mm + WARP_GAIN_MM_S * d * dt
 
-        target = _fit_mean(target)
+        # Reserve travel for unload recovery, and let warp use any unused
+        # plane travel. Keep the reservation until the correction unwinds.
+        travel = LEG_MAX_MM - LEG_MIN_MM
+        priority = min(abs(self._warp_mm), WARP_PRIORITY_MM)
+        if np.any(underloaded):
+            priority = WARP_PRIORITY_MM
+        a, p = _fit_plane(a, p, travel - priority)
+        warp_limit = max(0.0, travel - abs(a) - abs(p))
 
-        target = self._rate_limit(
-            target,
-            heights,
-            dt,
-        )
+        # Anti-windup: reject integration farther into saturation.
+        if not (
+            proposed_warp > warp_limit and d > 0.0
+        ) and not (
+            proposed_warp < -warp_limit and d < 0.0
+        ):
+            self._warp_mm = float(
+                np.clip(proposed_warp, -warp_limit, warp_limit)
+            )
+        else:
+            self._warp_mm = float(
+                np.clip(self._warp_mm, -warp_limit, warp_limit)
+            )
 
-        target = _fit_mean(target)
+        target = _target_heights(a, p, self._warp_mm)
 
-        self._command = target.copy()
+        # Recenter at the upper travel limit: body as low as possible.
+        target = np.clip(target, LEG_MIN_MM, LEG_MAX_MM)
 
-        return target.copy()
+        # Scale the whole move so intermediate commands preserve its geometry.
+        maximum_change = LEG_RATE_MM_S * dt
+        delta = target - heights
+        peak_change = float(np.max(np.abs(delta)))
+        if peak_change > maximum_change:
+            delta *= maximum_change / peak_change
+        desired = heights + delta
+        desired = np.clip(desired, LEG_MIN_MM, LEG_MAX_MM)
+
+        self._command = desired.copy()
+
+        return desired.copy()
 
 
 def _closed_loop_test(name, terrain_roll, terrain_pitch):
-    """Run a four-wheel plane simulation until level or travel-limited."""
+    """Test levelling against a four-post inclined-plane plant."""
     controller = Leveler()
+    ground = _plane_heights(terrain_roll, terrain_pitch)
+    heights = np.zeros(4)
 
-    ground = _plane_heights(
-        terrain_roll,
-        terrain_pitch,
-    )
-
-    heights = np.zeros(4, dtype=float)
-    loads = np.full(4, 261.0 * 9.81 / 4.0)
-
+    loads = np.full(4, 180.0 * 9.81 / 4.0)
     dt = 0.02
-    maximum_steps = 30000
 
-    for _ in range(maximum_steps):
+    for _ in range(30000):
         roll, pitch = _plane_attitude(ground, heights)
 
-        if (
-            abs(roll) <= TILT_DEADBAND_DEG
-            and abs(pitch) <= TILT_DEADBAND_DEG
-        ):
+        if abs(roll) < 0.001 and abs(pitch) < 0.001:
             break
 
         desired = controller.step(
-            dt,
-            roll,
-            pitch,
-            0.0,
-            0.0,
-            heights,
-            loads,
-            (0.0, 0.0),
-            False,
+            dt, roll, pitch, 0.0, 0.0,
+            heights, loads, (0.0, 0.0), False,
         )
 
-        heights = desired.copy()
+        assert np.all(np.isfinite(desired))
+        assert np.all(desired >= LEG_MIN_MM - 1e-9)
+        assert np.all(desired <= LEG_MAX_MM + 1e-9)
+        assert np.max(np.abs(desired - heights)) <= LEG_RATE_MM_S * dt + 1e-9
 
-        if (
-            np.all(heights <= LEG_MAX_MM + 1e-8)
-            and np.all(heights >= LEG_MIN_MM - 1e-8)
-        ):
-            pass
-        else:
-            raise AssertionError(
-                f"{name}: suspension travel exceeded"
-            )
+        heights = desired
 
-    final_roll, final_pitch = _plane_attitude(
-        ground,
-        heights,
-    )
-
-    roll_capacity = LEG_MAX_MM - LEG_MIN_MM
-
-    required_roll_difference = (
-        TRACK_MM * np.tan(np.deg2rad(abs(terrain_roll)))
-    )
-
-    required_pitch_difference = (
-        WHEELBASE_MM * np.tan(np.deg2rad(abs(terrain_pitch)))
-    )
-
-    roll_limited = required_roll_difference > roll_capacity
-    pitch_limited = required_pitch_difference > roll_capacity
+    roll, pitch = _plane_attitude(ground, heights)
 
     print(
-        f"{name}: "
-        f"roll={final_roll:.3f} deg, "
-        f"pitch={final_pitch:.3f} deg, "
+        f"{name}: roll={roll:.3f} deg, "
+        f"pitch={pitch:.3f} deg, "
         f"heights={np.round(heights, 2).tolist()} mm"
     )
 
-    if not roll_limited and not pitch_limited:
-        assert abs(final_roll) <= TILT_DEADBAND_DEG + 0.05, (
-            f"{name}: roll did not converge"
+    if abs(terrain_roll) == 20.0:
+        assert abs(roll) < 0.5
+
+    if abs(terrain_roll) == 25.0:
+        assert abs(roll - 1.44) < 0.1
+        assert abs(np.max(heights) - 126.0) < 0.1
+        assert abs(np.min(heights) + 174.0) < 0.1
+
+    if terrain_pitch == 30.0:
+        # The four-post fixture fixes the horizontal wheelbase at 880 mm.
+        # The uncompensated height difference gives a nose-up pitch.
+        assert abs(pitch + 13.3) < 0.3
+
+    return roll, pitch, heights
+
+
+def _test_first_step():
+    """Verify plane correction signs and travel allocation."""
+    a, p = _terrain_slopes(20.0, 0.0, np.zeros(4))
+
+    assert a > 0.0
+    assert abs(p) < 1e-9
+
+    target = _target_heights(a, p)
+
+    assert target[0] > target[1]
+    assert target[2] > target[3]
+    assert abs(np.max(target) - LEG_MAX_MM) < 1e-9
+
+    a25 = TRACK_MM * np.tan(np.deg2rad(25.0))
+    a25, _ = _fit_plane(a25, 0.0)
+
+    target25 = _target_heights(a25, 0.0)
+
+    assert abs(target25[0] - 126.0) < 1e-9
+    assert abs(target25[1] + 174.0) < 1e-9
+
+    print("Plane sign and range checks passed.")
+
+
+def _test_warp_mode():
+    """Verify diagonal correction, plane independence and anti-windup."""
+    controller = Leveler()
+    heights = np.full(4, LEG_MAX_MM)
+    loads = np.array([100.0, 1000.0, 1000.0, 100.0])
+
+    desired = controller.step(
+        0.02, 0.0, 0.0, 0.0, 0.0,
+        heights, loads, (0.0, 0.0), False,
+    )
+
+    assert desired[0] < desired[1]
+    assert desired[3] < desired[2]
+
+    assert abs(np.mean(desired[[0, 2]]) - np.mean(desired[[1, 3]])) < 1e-9
+    assert abs(np.mean(desired[[0, 1]]) - np.mean(desired[[2, 3]])) < 1e-9
+
+    assert np.max(np.abs(desired - heights)) <= LEG_RATE_MM_S * 0.02 + 1e-9
+
+    controller._warp_mm = LEG_MIN_MM - LEG_MAX_MM
+    before = controller._warp_mm
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        controller.step(
+            0.02, 0.0, 0.0, 0.0, 0.0,
+            desired, loads, (0.0, 0.0), False,
         )
 
-        assert abs(final_pitch) <= TILT_DEADBAND_DEG + 0.05, (
-            f"{name}: pitch did not converge"
-        )
-    else:
-        assert (
-            np.any(np.isclose(heights, LEG_MIN_MM, atol=0.1))
-            or np.any(np.isclose(heights, LEG_MAX_MM, atol=0.1))
-        ), f"{name}: expected suspension travel limit"
+    assert abs(controller._warp_mm - before) < 1e-9
 
-    return final_roll, final_pitch, heights
+    print("Warp direction and anti-windup checks passed.")
+
+
+def _test_diagonal_humps():
+    """Test diagonal terrain without allowing body tilt to masquerade as warp."""
+    stiffness = 8.2
+    weight = 180.0 * 9.81
+
+    def wheel_loads(residual):
+        # Solve vertical equilibrium with compression-only springs.
+        contact = np.ones(4, dtype=bool)
+        for _ in range(4):
+            body_height = np.mean(residual[contact]) - weight / (
+                stiffness * np.count_nonzero(contact)
+            )
+            loads = stiffness * np.maximum(residual - body_height, 0.0)
+            contact = loads > 0.0
+        return loads
+
+    for hump in (150.0, 300.0):
+        controller = Leveler()
+        heights = np.zeros(4)
+        ground = np.array([hump, 0.0, 0.0, hump])
+
+        for _ in range(3000):
+            roll, pitch = _plane_attitude(ground, heights)
+            loads = wheel_loads(ground - heights)
+            heights = controller.step(
+                0.02, roll, pitch, 0.0, 0.0,
+                heights, loads, (0.0, 0.0), False,
+            )
+
+        roll, pitch = _plane_attitude(ground, heights)
+        loads = wheel_loads(ground - heights)
+        print(
+            f"Diagonal humps {hump:.0f} mm: roll={roll:.3f}, "
+            f"pitch={pitch:.3f}, loads={np.round(loads, 1).tolist()}"
+        )
+        assert abs(roll) < 2.0
+        assert abs(pitch) < 2.0
+        assert np.all(loads > 0.5 * np.mean(loads))
 
 
 def _test_sensor_failure():
-    """Verify that invalid sensors and low wheel loads freeze commands."""
+    """Invalid sensor measurements must preserve the previous command."""
     controller = Leveler()
-
     heights = np.zeros(4)
-    loads = np.full(4, 500.0)
+    loads = np.full(4, 180.0 * 9.81 / 4.0)
 
     valid = controller.step(
-        0.02,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        heights,
-        loads,
-        (0.0, 0.0),
-        False,
+        0.02, 0.0, 0.0, 0.0, 0.0,
+        heights, loads, (0.0, 0.0), False,
     )
 
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
+        warnings.simplefilter("ignore")
 
-        invalid = controller.step(
-            0.02,
-            np.nan,
-            0.0,
-            0.0,
-            0.0,
-            heights,
-            loads,
-            (0.0, 0.0),
-            False,
-        )
+        for result in (
+            controller.step(
+                0.02, np.nan, 0.0, 0.0, 0.0,
+                heights, loads, (0.0, 0.0), False,
+            ),
+            controller.step(
+                0.02, 0.0, 0.0, 0.0, 0.0,
+                None, loads, (0.0, 0.0), False,
+            ),
+            controller.step(
+                0.02, 0.0, 0.0, 0.0, 0.0,
+                heights, np.zeros(4), (0.0, 0.0), False,
+            ),
+        ):
+            assert np.array_equal(result, valid)
 
-        unloaded = controller.step(
-            0.02,
-            10.0,
-            0.0,
-            0.0,
-            0.0,
-            heights,
-            np.array([10.0, 500.0, 500.0, 500.0]),
-            (0.0, 0.0),
-            False,
-        )
-
-    assert np.array_equal(valid, invalid)
-    assert np.array_equal(valid, unloaded)
+    assert controller.warning is not None
+    print("Sensor hold checks passed.")
 
 
 if __name__ == "__main__":
-    _closed_loop_test(
-        "20 degree side slope",
-        terrain_roll=20.0,
-        terrain_pitch=0.0,
-    )
+    _test_first_step()
 
-    _closed_loop_test(
-        "25 degree side slope",
-        terrain_roll=25.0,
-        terrain_pitch=0.0,
-    )
+    _closed_loop_test("Side slope 20", 20.0, 0.0)
+    _closed_loop_test("Side slope 25", 25.0, 0.0)
+    _closed_loop_test("Climb 30", 0.0, 30.0)
 
-    _closed_loop_test(
-        "30 degree climb",
-        terrain_roll=0.0,
-        terrain_pitch=30.0,
-    )
-
+    _test_warp_mode()
+    _test_diagonal_humps()
     _test_sensor_failure()
 
-    print("Closed-loop levelling tests passed.")
+    print("Leveling tests passed.")

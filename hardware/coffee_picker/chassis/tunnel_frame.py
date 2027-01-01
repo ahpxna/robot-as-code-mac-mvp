@@ -33,6 +33,7 @@ RAIL_PLATE_THICKNESS = 4.0
 BRACKET_THICKNESS = 6.0
 REAR_BOTTOM_BAR_WIDTH = 15.0
 REAR_BOTTOM_BAR_THICKNESS = 6.0
+REAR_END_PLATE_THICKNESS = 4.0
 
 # Frame stations.
 END_FRAME_X = (-285.0, 285.0)
@@ -167,6 +168,18 @@ def _rear_bottom_flat_bar(x0: float, x1: float, side: int) -> cq.Workplane:
         y_center + REAR_BOTTOM_BAR_THICKNESS / 2.0,
         BOTTOM_Z - REAR_BOTTOM_BAR_WIDTH / 2.0,
         BOTTOM_Z + REAR_BOTTOM_BAR_WIDTH / 2.0,
+    )
+
+
+def _rear_end_bottom_plate() -> cq.Workplane:
+    """Rear bottom crossmember relocated behind the electronics bay."""
+    return box(
+        -298.0,
+        -298.0 + REAR_END_PLATE_THICKNESS,
+        -Y_END_LIMIT,
+        Y_END_LIMIT,
+        BOTTOM_Z - CROSS_SIZE / 2.0,
+        BOTTOM_Z + CROSS_SIZE / 2.0,
     )
 
 
@@ -380,83 +393,142 @@ def parts() -> list[Part]:
             ("bottom", BOTTOM_Z),
             ("top", TOP_Z),
         ):
-            result.append(
-                _part(
-                    f"{section}_{level}_cross",
-                    f"{section} {level} crossmember",
-                    _tube_y(
-                        x,
-                        -half_width,
-                        half_width,
-                        z,
-                        CROSS_SIZE,
-                        CROSS_WALL,
-                    ),
-                    "tube",
-                    thickness=CROSS_WALL,
-                    length=2.0 * half_width,
+            if section == "rear_end" and level == "bottom":
+                result.append(
+                    _part(
+                        f"{section}_{level}_cross",
+                        f"{section} bottom 4 mm relocated cross plate",
+                        _rear_end_bottom_plate(),
+                        "laser",
+                        thickness=REAR_END_PLATE_THICKNESS,
+                        length=2.0 * Y_END_LIMIT,
+                        note=(
+                            "Crossmember at x=-298..-294, "
+                            "behind the electronics bay."
+                        ),
+                    )
                 )
-            )
+            else:
+                result.append(
+                    _part(
+                        f"{section}_{level}_cross",
+                        f"{section} {level} crossmember",
+                        _tube_y(
+                            x,
+                            -half_width,
+                            half_width,
+                            z,
+                            CROSS_SIZE,
+                            CROSS_WALL,
+                        ),
+                        "tube",
+                        thickness=CROSS_WALL,
+                        length=2.0 * half_width,
+                    )
+                )
 
         for side, y in (
             ("right", -half_width),
             ("left", half_width),
         ):
-            result.append(
-                _part(
-                    f"{section}_upright_{side}",
-                    f"{section} upright {side}",
-                    _tube_z(
-                        x,
-                        y,
-                        BOTTOM_Z,
-                        TOP_Z,
-                        CROSS_SIZE,
-                        CROSS_WALL,
-                    ),
-                    "tube",
-                    thickness=CROSS_WALL,
-                    length=TOP_Z - BOTTOM_Z,
+            if section == "rear_end":
+                upright = box(
+                    x - CROSS_SIZE / 2.0,
+                    x + CROSS_SIZE / 2.0,
+                    y - 2.0,
+                    y + 2.0,
+                    BOTTOM_Z,
+                    TOP_Z,
                 )
-            )
+                result.append(
+                    _part(
+                        f"{section}_upright_{side}",
+                        f"{section} upright {side} 30x4 plate",
+                        upright,
+                        "laser",
+                        thickness=4.0,
+                        length=TOP_Z - BOTTOM_Z,
+                        note="Rear upright moved outside electronics bay; 4 mm plate.",
+                    )
+                )
+            else:
+                result.append(
+                    _part(
+                        f"{section}_upright_{side}",
+                        f"{section} upright {side}",
+                        _tube_z(
+                            x,
+                            y,
+                            BOTTOM_Z,
+                            TOP_Z,
+                            CROSS_SIZE,
+                            CROSS_WALL,
+                        ),
+                        "tube",
+                        thickness=CROSS_WALL,
+                        length=TOP_Z - BOTTOM_Z,
+                    )
+                )
 
     # Shoulder frames.
     for section, x in (
         ("rear_shoulder", -230.0),
         ("front_shoulder", 230.0),
     ):
+        upright_x = x + (15.0 if section == "rear_shoulder" else -15.0)
         for level, z in (
             ("bottom", BOTTOM_Z),
             ("top", TOP_Z),
         ):
-            result.append(
-                _part(
-                    f"{section}_{level}_cross",
-                    f"{section} {level} crossmember",
-                    _tube_y(
-                        x,
-                        -SHOULDER_HALF_WIDTH,
-                        SHOULDER_HALF_WIDTH,
-                        z,
-                        CROSS_SIZE,
-                        CROSS_WALL,
-                    ),
-                    "tube",
-                    thickness=CROSS_WALL,
-                    length=2.0 * SHOULDER_HALF_WIDTH,
+            if section == "rear_shoulder" and level == "bottom":
+                cross = box(
+                    x - 3.0,
+                    x + 3.0,
+                    -SHOULDER_HALF_WIDTH,
+                    SHOULDER_HALF_WIDTH,
+                    -194.0,
+                    -188.0,
                 )
-            )
+                result.append(
+                    _part(
+                        f"{section}_{level}_cross",
+                        f"{section} {level} 6 mm bottom flat bar",
+                        cross,
+                        "laser",
+                        thickness=6.0,
+                        length=2.0 * SHOULDER_HALF_WIDTH,
+                        note="Bottom crossmember below electronics bay.",
+                    )
+                )
+            else:
+                result.append(
+                    _part(
+                        f"{section}_{level}_cross",
+                        f"{section} {level} crossmember",
+                        _tube_y(
+                            x,
+                            -SHOULDER_HALF_WIDTH,
+                            SHOULDER_HALF_WIDTH,
+                            z,
+                            CROSS_SIZE,
+                            CROSS_WALL,
+                        ),
+                        "tube",
+                        thickness=CROSS_WALL,
+                        length=2.0 * SHOULDER_HALF_WIDTH,
+                    )
+                )
 
         for side, y in (
-            ("right", -110.0),
-            ("left", 110.0),
+            ("right", -125.0),
+            ("left", 125.0),
         ):
             result.append(
                 _part(
                     f"{section}_upright_{side}",
                     f"{section} upright {side}",
                     _tube_z(
-                        x,
+                        upright_x,
                         y,
                         BOTTOM_Z,
                         TOP_Z,

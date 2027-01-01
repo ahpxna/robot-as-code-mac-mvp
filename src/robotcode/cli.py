@@ -34,6 +34,8 @@ def _capabilities(task) -> set[str]:
         caps.add("perceive")
     if spec.get("arm") and has_gripper(spec):
         caps.add("manipulate")
+    if "harvester" in spec:
+        caps.add("harvest")
     return caps
 
 

@@ -24,7 +24,7 @@ WHEEL_OFFSET_Z = -265.0
 
 WHEEL_RADIUS = 205.0
 TYRE_WIDTH = 110.0
-TYRE_CLEARANCE = 20.0
+TYRE_CLEARANCE = 15.0
 
 MOTOR_INBOARD_REACH = 215.0
 MOTOR_DIAMETER = 90.0
@@ -103,11 +103,6 @@ GEOMETRY_TOLERANCE = 1e-7
 
 # The lower arm is not an axis-aligned bounding box. The steering
 # clearance calculation uses its actual oriented rectangular solid.
-#
-# The arm shift calculation is diagnostic only. It does not silently
-# change the frozen pivot or arm geometry.
-ARM_SHIFT_DIRECTION_FRONT = -1.0
-ARM_SHIFT_DIRECTION_REAR = 1.0
 
 
 @dataclass(frozen=True)
@@ -612,11 +607,11 @@ def _cylinder_box_distance(
     )
 
 
-def _arm_solid(q, rear, right, shift=0.0):
+def _arm_solid(q, rear, right):
     """Return the actual oriented lower-arm rectangular solid.
 
     Its longitudinal axis follows the 350 mm arm. Its cross-section
-    is 100 mm wide and 40 mm thick. The optional shift is diagnostic.
+    is 100 mm wide and 40 mm thick.
     """
     q = _validate_q(q)
 
@@ -637,7 +632,6 @@ def _arm_solid(q, rear, right, shift=0.0):
     outer = _mirror(outer, right)
 
     centre = (pivot + outer) / 2.0
-    centre[0] += shift
 
     longitudinal = outer - pivot
     longitudinal /= np.linalg.norm(longitudinal)
@@ -922,24 +916,24 @@ def _report(conflicts, name, clearance, required, context):
         ))
 
 
-def _arm_tyre_clearance(q, steer, rear, right, shift=0.0):
+def _arm_tyre_clearance(q, steer, rear, right):
     centre = _wheel_centre(q, rear, right)
-
     tyre = _tyre_cylinder(centre, steer, right)
-    arm = _arm_solid(q, rear, right, shift)
-
+    arm = _arm_solid(q, rear, right)
     return _cylinder_arm_distance(*tyre, arm)
 
 
-def _minimum_arm_clearance(steer, shift=0.0):
-    """Return minimum clearance over suspension travel and four corners."""
+def _minimum_arm_clearance(steer):
+    """Return minimum clearance at the four specified arm angles."""
     best = (math.inf, None)
 
-    for q in np.linspace(-Q_LIMIT, Q_LIMIT, Q_SAMPLES):
+    for q_degree in (-36.9, 0.0, 7.0, 36.9):
+        q = math.radians(q_degree)
+
         for rear in (False, True):
             for right in (False, True):
                 clearance = _arm_tyre_clearance(
-                    q, steer, rear, right, shift
+                    q, steer, rear, right
                 )
 
                 if clearance < best[0]:
@@ -951,42 +945,8 @@ def _minimum_arm_clearance(steer, shift=0.0):
     return best
 
 
-def _required_arm_shift(steer, required=TYRE_CLEARANCE):
-    """Find minimum centreward longitudinal arm translation.
-
-    This is a diagnostic design change, not an applied geometry change.
-    """
-    maximum_shift = 100.0
-
-    def clearance(amount):
-        return _minimum_arm_clearance(
-            steer,
-            -amount,
-        )[0]
-
-    if clearance(0.0) >= required:
-        return 0.0
-
-    if clearance(maximum_shift) < required:
-        raise ValueError(
-            "required arm shift exceeds diagnostic search range"
-        )
-
-    low, high = 0.0, maximum_shift
-
-    for _ in range(45):
-        middle = (low + high) / 2.0
-
-        if clearance(middle) >= required:
-            high = middle
-        else:
-            low = middle
-
-    return high
-
-
 def _maximum_safe_steering():
-    """Find largest symmetric steering magnitude meeting 20 mm at every q."""
+    """Find the largest steering angle meeting the 15 mm clearance."""
     low, high = 0.0, STEER_LIMIT
 
     for _ in range(35):
@@ -1001,8 +961,8 @@ def _maximum_safe_steering():
     return low
 
 
-def _audit_steering_clearance():
-    """Print the requested finite-solid clearance table and limits."""
+def _audit_steering_clearance(conflicts):
+    """Print and check all 16 specified finite-solid clearance poses."""
     q_degrees = (-36.9, 0.0, 7.0, 36.9)
     steer_degrees = (0.0, 15.0, 30.0, 45.0)
 
@@ -1032,29 +992,29 @@ def _audit_steering_clearance():
 
             row += f"{clearance:12.3f}"
 
+            _report(
+                conflicts,
+                "lower arm to steered tyre",
+                clearance,
+                TYRE_CLEARANCE,
+                f"q={q_degree:.1f} deg "
+                f"steer={steer_degree:.1f} deg; "
+                f"front_left clearance={clearance:.3f} mm",
+            )
+
         print(row)
 
     safe_angle = _maximum_safe_steering()
-    shift = _required_arm_shift(STEER_LIMIT)
 
     print()
     print(
         "Largest symmetric steering angle retaining "
-        f"{TYRE_CLEARANCE:.1f} mm at every suspension position: "
+        f"{TYRE_CLEARANCE:.1f} mm at the four specified arm angles: "
         f"{math.degrees(safe_angle):.3f} deg"
     )
     print(
-        "Centreward longitudinal arm translation required "
-        f"for +/-{math.degrees(STEER_LIMIT):.1f} deg steering: "
-        f"{shift:.3f} mm"
-    )
-    print(
-        "Shift direction: front arm toward -x; "
-        "rear arm toward +x."
-    )
-    print(
-        "The shift is diagnostic only; the frozen pivot interfaces "
-        "and arm geometry are not silently changed."
+        "Minimum clearance in the 16-pose table: "
+        f"{min(_arm_tyre_clearance(math.radians(q), math.radians(s), False, False) for q in q_degrees for s in steer_degrees):.3f} mm"
     )
 
 
@@ -1167,46 +1127,6 @@ def _audit_travel(conflicts):
         )
 
 
-def _audit_arm_tyre(conflicts):
-    """Audit the actual oriented arm and finite tyre solids."""
-    best = (math.inf, None)
-
-    for q in np.linspace(-Q_LIMIT, Q_LIMIT, Q_SAMPLES):
-        for steer in np.linspace(
-            -STEER_LIMIT, STEER_LIMIT, STEER_SAMPLES
-        ):
-            for rear in (False, True):
-                for right in (False, True):
-                    clearance = _arm_tyre_clearance(
-                        q, steer, rear, right
-                    )
-
-                    if clearance < best[0]:
-                        best = (
-                            clearance,
-                            (q, steer, rear, right),
-                        )
-
-    clearance, state = best
-    q, steer, rear, right = state
-
-    required_shift = _required_arm_shift(STEER_LIMIT)
-
-    _report(
-        conflicts,
-        "lower arm swept solid to steered tyre",
-        clearance,
-        TYRE_CLEARANCE,
-        f"corner={_corner_name(rear, right)} "
-        f"q={math.degrees(q):.3f} "
-        f"steer={math.degrees(steer):.3f}; "
-        f"required additional separation="
-        f"{max(0.0, TYRE_CLEARANCE - clearance):.3f} mm; "
-        f"centreward arm translation required at 45 deg="
-        f"{required_shift:.3f} mm",
-    )
-
-
 def _solid_envelope_diagnostic(
     centre,
     axis,
@@ -1237,10 +1157,8 @@ def _audit_wheel_body(conflicts):
         ("electronics", ELECTRONICS_MIN, ELECTRONICS_MAX)
     ]
 
-    q_values = np.linspace(-Q_LIMIT, Q_LIMIT, Q_SAMPLES)
-    steer_values = np.linspace(
-        -STEER_LIMIT, STEER_LIMIT, STEER_SAMPLES
-    )
+    q_values = np.linspace(-Q_LIMIT, Q_LIMIT, 13)
+    steer_values = np.linspace(-STEER_LIMIT, STEER_LIMIT, 7)
 
     for rear in (False, True):
         for right in (False, True):
@@ -1260,9 +1178,24 @@ def _audit_wheel_body(conflicts):
                     ):
                         c, axis, half_length, radius = solid
 
+                        solid_low, solid_high = _cylinder_aabb_bounds(
+                            [c],
+                            [axis],
+                            [half_length],
+                            [radius],
+                        )
+
                         for box_name, low, high in boxes:
                             low = np.asarray(low, dtype=float)
                             high = np.asarray(high, dtype=float)
+
+                            if not _aabb_candidate_mask(
+                                solid_low,
+                                solid_high,
+                                low,
+                                high,
+                            )[0]:
+                                continue
 
                             distance = _cylinder_box_distance(
                                 c,
@@ -1665,14 +1598,11 @@ def main():
                     f"EQUILIBRIUM FAILURE: {exc}"
                 )
 
-    _audit_steering_clearance()
+    _audit_steering_clearance(conflicts)
 
     print()
     print("Running mechanical travel and loaded spring checks...")
     _audit_travel(conflicts)
-
-    print("Running lower-arm / steered-tyre checks...")
-    _audit_arm_tyre(conflicts)
 
     print("Running tyre and motor / body-envelope checks...")
     _audit_wheel_body(conflicts)

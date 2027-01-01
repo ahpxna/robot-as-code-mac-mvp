@@ -1,0 +1,11 @@
+# Selective coffee harvest: pick the ripe cherries of one row, from both sides, leave the unripe ones on the tree.
+name: harvest_row
+world: coffee_farm
+robot: coffee_picker
+instruction: "Hái cà phê chín ở hàng 1 rồi về trạm thu gom."
+robot_start: {pose: [1.0, 1.0, 0.0], jitter: [0.05, 0.05, 0.1]}
+viewer_camera: follow
+success:
+  - harvest: {trees: [tree_1, tree_2, tree_3], ripe_fraction: 0.80, unripe_fraction: 0.03, collected_fraction: 0.90, damaged_fraction: 0.02}
+  - max_collisions: 0
+time_limit: 1500

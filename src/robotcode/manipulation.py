@@ -97,6 +97,7 @@ class Gripper:
         self.max_opening = g["max_opening"]
         self.travel = g["max_opening"] / 2 - 0.002
         self.threshold = g.get("contact_threshold_n", 0.8)
+        self.empty_margin = g.get("empty_margin", 0.004)     # this close to fully shut = nothing in between
 
     def width(self) -> float:
         return self.max_opening - 2.0 * self.ctx.state.gripper_position
@@ -104,7 +105,7 @@ class Gripper:
     def check(self) -> GraspCheck:
         st = self.ctx.state
         forces = st.finger_forces
-        holding = min(forces) > self.threshold and st.gripper_position < self.travel - 0.004
+        holding = min(forces) > self.threshold and st.gripper_position < self.travel - self.empty_margin
         return GraspCheck(holding, self.width(), forces)
 
     def open(self, width: float | None = None, timeout: float = 1.5):

@@ -16,6 +16,7 @@ import numpy as np
 
 from .hal import SimRobot
 from .legged import is_legged, posture_joints
+from .orchard import HarvestReferee, Stems
 from .replay import LiveReplay
 from .scene import Scene, build_scene
 from .stack import RobotStack
@@ -33,6 +34,7 @@ class GroundTruth:
         self.gripper_bodies = {model.body(n).id for n in ("gripper_link", "finger_left", "finger_right")
                                if mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, n) >= 0}
         self.floor = model.geom("floor").id
+        self._robot_geom = np.isin(model.geom_bodyid, list(self.robot_bodies))
         self.collisions: list[dict] = []
         self._in_contact: dict[int, float] = {}
         self.path_length = 0.0
@@ -60,7 +62,7 @@ class GroundTruth:
     def after_step(self) -> None:
         m, d = self.model, self.data
         now = float(d.time)
-        for i in range(d.ncon):
+        for i in np.flatnonzero(self._robot_geom[d.contact.geom].any(axis=1)):
             c = d.contact[i]
             b1, b2 = m.geom_bodyid[c.geom1], m.geom_bodyid[c.geom2]
             for robot, other, geom in ((b1, b2, c.geom2), (b2, b1, c.geom1)):
@@ -106,6 +108,9 @@ class Simulation:
                                 initial_pose=nominal, log=printer, detector=detector)
         self.n_sub = max(1, round(self.stack.dt / self.model.opt.timestep))
         self.truth = GroundTruth(self.model, self.data, self.scene)
+        orchard = self.scene.orchard
+        self.stems = Stems(self.model, self.data, orchard) if orchard else None
+        self.harvest = HarvestReferee(self.model, self.data, orchard, self.stems) if orchard else None
         self.realtime = realtime
         self.viewer = None
         self.replay = LiveReplay(self.model, self.data, meta={"task": task, "seed": seed})
@@ -145,6 +150,9 @@ class Simulation:
             mj.mj_step(self.model, self.data)
             self.hal.after_physics_step(self.model.opt.timestep)
             self.truth.after_step()
+            if self.stems is not None:
+                self.stems.after_step()
+                self.harvest.after_step()
         self.stack.tick()
         if int(self.time * 5) != int((self.time - self.stack.dt) * 5):
             err = self.truth.robot_pose()[:2] - self.stack.pose[:2]

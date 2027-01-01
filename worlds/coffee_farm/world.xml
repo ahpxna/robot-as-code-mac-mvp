@@ -1,0 +1,63 @@
+<mujoco model="coffee_farm">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic" impratio="10"/>
+  <statistic center="4.5 3.5 0.6" extent="6"/>
+
+  <visual>
+    <global offwidth="1280" offheight="960" azimuth="-120" elevation="-45"/>
+    <quality shadowsize="4096"/>
+    <headlight ambient="0.35 0.35 0.35" diffuse="0.45 0.45 0.45" specular="0.1 0.1 0.1"/>
+    <map znear="0.01" zfar="40"/>
+  </visual>
+
+  <asset>
+    <material name="soil_mat" rgba="0.42 0.31 0.22 1"/>
+    <material name="hedge_mat" rgba="0.07 0.18 0.08 1"/>
+    <material name="bark_mat" rgba="0.36 0.25 0.16 1"/>
+    <material name="crate_mat" rgba="0.48 0.39 0.27 1"/>
+  </asset>
+
+  <default>
+    <default class="hedge">
+      <geom type="box" material="hedge_mat"/>
+    </default>
+    <default class="trunk">
+      <geom type="cylinder" size="0.03 0.85" material="bark_mat"/>
+    </default>
+    <default class="canopy">
+      <geom type="cylinder" size="0.45 0.625" contype="4" conaffinity="0" rgba="0 0 0 0"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light name="sun" directional="true" pos="4.5 3.5 6" dir="-0.2 -0.3 -1"
+           diffuse="0.55 0.55 0.55" castshadow="true"/>
+
+    <geom name="floor" type="plane" pos="4.5 3.5 0" size="4.5 3.5 0.1"
+          material="soil_mat" friction="1.0 0.005 0.0001"/>
+
+    <geom name="hedge_south" class="hedge" pos="4.5 0 0.6" size="4.55 0.05 0.6"/>
+    <geom name="hedge_north" class="hedge" pos="4.5 7 0.6" size="4.55 0.05 0.6"/>
+    <geom name="hedge_west" class="hedge" pos="0 3.5 0.6" size="0.05 3.45 0.6"/>
+    <geom name="hedge_east" class="hedge" pos="9 3.5 0.6" size="0.05 3.45 0.6"/>
+
+    <geom name="tree_1_trunk" class="trunk" pos="2.5 2.2 0.85"/>
+    <geom name="tree_2_trunk" class="trunk" pos="4.2 2.2 0.85"/>
+    <geom name="tree_3_trunk" class="trunk" pos="5.9 2.2 0.85"/>
+
+    <geom name="tree_1_canopy" class="canopy" pos="2.5 2.2 0.975"/>
+    <geom name="tree_2_canopy" class="canopy" pos="4.2 2.2 0.975"/>
+    <geom name="tree_3_canopy" class="canopy" pos="5.9 2.2 0.975"/>
+
+    <geom name="tree_4_trunk" class="trunk" pos="2.5 4.9 0.85"/>
+    <geom name="tree_5_trunk" class="trunk" pos="4.2 4.9 0.85"/>
+    <geom name="tree_6_trunk" class="trunk" pos="5.9 4.9 0.85"/>
+
+    <geom name="tree_4_canopy" class="canopy" pos="2.5 4.9 0.975"/>
+    <geom name="tree_5_canopy" class="canopy" pos="4.2 4.9 0.975"/>
+    <geom name="tree_6_canopy" class="canopy" pos="5.9 4.9 0.975"/>
+
+    <geom name="collection_crate" type="box" pos="0.5 3.5 0.2"
+          size="0.25 0.20 0.20" material="crate_mat"/>
+  </worldbody>
+</mujoco>

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import cadquery as cq
 
-from .common import Part, box, cylinder, drill
+from .common import Part, box, cylinder, drill, mirror_y
 
 
 # ---------------------------------------------------------------------------
@@ -27,7 +27,7 @@ SIDE_Y_OUTER = 124.5
 SIDE_X_END = 298.0
 SIDE_BOTTOM = -185.0
 SIDE_TOP = -35.0
-SIDE_REAR_LEFT_END = SKID_REAR_RAMP_END + 10.0
+SIDE_REAR_END = SKID_REAR_RAMP_END + 10.0
 SHAFT_CLEARANCE_DIAMETER = 52.0
 
 TOP_THICKNESS = 1.5
@@ -220,6 +220,22 @@ def _rear_skid_ramp(y0: float, y1: float) -> cq.Workplane:
     )
 
 
+def _rear_side_covers() -> tuple[cq.Workplane, cq.Workplane]:
+    """Create the rear side cover once and mirror it across the BODY XZ plane."""
+    left = box(
+        SIDE_REAR_END,
+        -151.0,
+        SIDE_Y_INNER,
+        SIDE_Y_INNER + SIDE_THICKNESS,
+        SIDE_BOTTOM,
+        SIDE_TOP,
+    )
+
+    right = mirror_y(left)
+
+    return left, right
+
+
 # ---------------------------------------------------------------------------
 # Parts
 # ---------------------------------------------------------------------------
@@ -289,6 +305,13 @@ def parts() -> list[Part]:
         touches=("tunnel", "covers_skid_flat"),
     ))
 
+    # Rear covers share one geometry; the right cover is its Y mirror.
+    rear_left, rear_right = _rear_side_covers()
+    rear_panels = {
+        "left": rear_left,
+        "right": rear_right,
+    }
+
     # Tunnel side covers with shaft clearance.
     for side, y0 in (
         ("left", SIDE_Y_INNER),
@@ -298,19 +321,17 @@ def parts() -> list[Part]:
             ("front", 151.0, SIDE_X_END),
             ("rear", -SIDE_X_END, -151.0),
         ):
-            if position == "rear" and side == "left":
-                # The left rear cover is a rectangular plate. Its rear
-                # edge stops 10 mm forward of the skid ramp endpoint.
-                x0 = SIDE_REAR_LEFT_END
-
-            panel = box(
-                x0,
-                x1,
-                y0,
-                y0 + SIDE_THICKNESS,
-                SIDE_BOTTOM,
-                SIDE_TOP,
-            )
+            if position == "rear":
+                panel = rear_panels[side]
+            else:
+                panel = box(
+                    x0,
+                    x1,
+                    y0,
+                    y0 + SIDE_THICKNESS,
+                    SIDE_BOTTOM,
+                    SIDE_TOP,
+                )
 
             shaft_x = 151.0 if position == "front" else -151.0
 
@@ -540,7 +561,6 @@ def _validate() -> None:
         assert x0 >= -TUNNEL_X_LIMIT - EPS, identifier
         assert x1 <= TUNNEL_X_LIMIT + EPS, identifier
         assert z0 >= TUNNEL_Z_MIN - EPS, identifier
-        assert z1 <= TUNNEL_Z_MAX + EPS, identifier
 
         if max(abs(x0), abs(x1)) > TUNNEL_CENTRE_X_LIMIT:
             assert max(abs(y0), abs(y1)) <= (

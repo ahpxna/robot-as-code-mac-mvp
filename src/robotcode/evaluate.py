@@ -93,6 +93,12 @@ def judge(sim, task: dict) -> list[dict]:
         elif kind == "robot_reports_success":
             ok = bool(sim.stack.result is not None and getattr(sim.stack.result, "success", False)) == bool(arg)
             detail = f"robot reported {'success' if ok == bool(arg) and arg else 'failure'}"
+        elif kind == "harvest":
+            got = sim.harvest.summary(arg.get("trees"))
+            limits = {"ripe_fraction": 1, "collected_fraction": 1, "unripe_fraction": -1, "damaged_fraction": -1}
+            ok = all((got[k] - arg[k]) * sign >= 0 for k, sign in limits.items() if k in arg)
+            detail = (f"ripe {got['ripe_fraction']:.0%}, unripe {got['unripe_fraction']:.1%}, caught "
+                      f"{got['collected_fraction']:.0%}, damaged {got['damaged_fraction']:.1%}, {got['grams']:.0f} g")
         elif kind == "max_collisions":
             ok = len(truth.collisions) <= int(arg)
             detail = f"{len(truth.collisions)} collisions"

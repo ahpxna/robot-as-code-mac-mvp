@@ -1,0 +1,96 @@
+# Robot description as code.
+# Base frame origin is on the ground under the wheel axle.
+# +x forward, +y left, +z up. Lengths in metres, masses in kg.
+name: coffee_picker
+description: >
+  Differential-drive selective coffee harvester with a portal mast,
+  vertical lift, lateral carriage, telescoping probe, rotating parallel-jaw
+  gripper, catch tray, one RGB-D camera, 2D LiDAR, IMU and wheel encoders.
+
+base:
+  kind: differential_drive
+  chassis:
+    size: [0.70, 0.60, 0.16]
+    ground_clearance: 0.08
+    mass: 28.0
+    color: [0.25, 0.38, 0.28, 1]
+  battery:
+    mass: 10.0
+    capacity_wh: 600.0
+    nominal_voltage: 48.0
+    idle_power_w: 30.0
+    drive_efficiency: 0.75
+  wheels:
+    radius: 0.12
+    width: 0.06
+    track: 0.68
+    x: 0.0
+    mass: 1.5
+    friction: 1.2
+    motor: {max_speed: 6.0, max_torque: 20.0, kv: 30.0}
+  casters:
+    - {x: 0.28, radius: 0.04}
+    - {x: -0.28, radius: 0.04}
+  limits:
+    max_linear_speed: 0.5
+    max_angular_speed: 1.0
+    max_linear_accel: 0.5
+    max_angular_accel: 1.5
+
+arm:
+  kind: gantry
+  mast: {x: 0.20, spacing: 0.84, height: 1.80, size: [0.05, 0.05]}
+  probe: {radius: 0.0125, x: 0.25}
+  tray: {x: [0.24, 0.39], y: 0.39, drop: 0.045, depth: 0.055, wall: 0.004}
+  wrist_drop: 0.0
+  joints:
+    lift:  {axis: z, range: [0.36, 1.60], max_speed: 0.5, kp: 22000, damping: 520, force: 600, mass: 1.10}
+    side:  {axis: y, range: [-0.36, 0.36], max_speed: 0.5, kp: 5000, damping: 170, force: 220, mass: 0.35}
+    reach: {axis: x, range: [0.0, 0.55], max_speed: 0.7, kp: 6000, damping: 160, force: 250, mass: 0.65}
+    roll:  {axis: x, range: [-100, 100], max_speed: 4.0, kp: 20, damping: 0.42, force: 5.0, mass: 0.10}
+  stow: {lift: 0.80, side: 0.0, reach: 0.0, roll: 0.0}
+  carry: {lift: 0.80, side: 0.0, reach: 0.0, roll: 0.0}
+
+gripper:
+  kind: parallel_jaw
+  max_opening: 0.032
+  palm: [0.024, 0.025, 0.025]
+  palm_mass: 0.05
+  finger: {length: 0.055, thickness: 0.003, height: 0.008, grasp: 0.048, friction: 1.0, mass: 0.01}
+  kp: 1500
+  force: 8.0                  # both fingers together: 4 N on each side of the cherry
+  damping: 5.0
+  contact_threshold_n: 0.4
+  empty_margin: 0.002
+
+sensors:
+  carriage_camera:
+    x: 0.24
+    z: 0.16
+    pitch_deg: 18
+    fovy_deg: 58
+    width: 848
+    height: 480
+    depth_noise_std: 0.002
+  lidar:
+    x: 0.31
+    z: 0.20
+    fov_deg: 270
+    beams: 271
+    range_min: 0.10
+    range_max: 8.0
+    rate_hz: 10
+    noise_std: 0.008
+  imu:
+    gyro_noise_std: 0.002
+    gyro_bias_std: 0.0005
+    accel_noise_std: 0.02
+  wheel_encoders:
+    counts_per_rev: 4096
+  bumper: {}
+
+control:
+  rate_hz: 50
+
+harvester:
+  park_distance: 0.85

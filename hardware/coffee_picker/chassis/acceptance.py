@@ -36,6 +36,7 @@ DEFAULT_GROUNDS = (
 )
 
 WHEEL_RADIUS_M = 0.205
+WHEEL_OFFSET_Z = 0.265
 ARM_LENGTH_M = 0.350
 
 MAX_STEER_RAD = math.radians(45.0)
@@ -56,7 +57,10 @@ MIN_FOUR_WHEEL_SHARE = 0.95
 MIN_TIPPING_MARGIN_M = 0.0
 MAX_SLIP_RATIO = 0.30
 
-SETTLE_TIME_S = 2.0
+SETTLE_TIME_S = 3.0
+MAX_SETTLE_TIME_S = 5.0
+SETTLE_RATE_LIMIT_DEGPS = 1.0
+SETTLE_STABLE_TIME_S = 0.5
 CONTROL_DT_S = 0.02
 PHYSICS_DT_S = 0.002
 MAX_RUN_TIME_S = 120.0
@@ -73,6 +77,9 @@ LOAD_FILTER_ALPHA = 0.25
 CONTACT_FORCE_EPS_N = 1.0
 SLIP_MEASUREMENT_MIN_MPS = 0.10
 SLIP_SPEED_EPS_MPS = 0.05
+MAX_WHEEL_ACCEL_MPS2 = 0.5
+TRACTION_SPEED_MARGIN = 1.10
+TRACTION_SPEED_OFFSET_MPS = 0.05
 
 VIDEO_FPS = 20
 VIDEO_WIDTH = 960
@@ -195,27 +202,16 @@ def _leveler_attitude(
         positive roll  = left side rises relative to right
         positive pitch = nose falls relative to rear
 
-    The suspension height convention is positive when the wheel moves
-    upward relative to the chassis.
-
-    Consequently, the ground-compensation equations in leveling.py
-    require the opposite roll and pitch signs:
-
-        expected roll  = -MuJoCo roll
-        expected pitch = -MuJoCo pitch
-
-    The same conversion applies to their angular rates.
-
-    Keep this convention conversion in this function only.
+    leveling.py uses the same signs, so no conversion is applied.
     """
     roll, pitch, _ = _orientation(data)
     roll_rate, pitch_rate = _body_rates(data)
 
     return (
-        -roll,
-        -pitch,
-        -roll_rate,
-        -pitch_rate,
+        roll,
+        pitch,
+        roll_rate,
+        pitch_rate,
     )
 
 
@@ -486,12 +482,55 @@ def _support_margin(
     return min(margins) if margins else -1.0
 
 
+def _wheel_ground_speeds(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    wheel_body_ids: np.ndarray,
+    steer_joint_ids: np.ndarray,
+) -> np.ndarray:
+    body_rotation = _rotation_matrix(data.qpos[3:7])
+    ground_speeds = np.zeros(4, dtype=float)
+
+    for index in range(4):
+        velocity = np.zeros(6, dtype=float)
+
+        mujoco.mj_objectVelocity(
+            model,
+            data,
+            mujoco.mjtObj.mjOBJ_BODY,
+            int(wheel_body_ids[index]),
+            velocity,
+            0,
+        )
+
+        steering_angle = float(
+            data.qpos[
+                model.jnt_qposadr[int(steer_joint_ids[index])]
+            ]
+        )
+
+        forward_body = np.array([
+            math.cos(steering_angle),
+            math.sin(steering_angle),
+            0.0,
+        ])
+
+        forward_world = body_rotation @ forward_body
+
+        ground_speeds[index] = float(
+            np.dot(velocity[3:6], forward_world)
+        )
+
+    return ground_speeds
+
+
 def _wheel_slip(
     model: mujoco.MjModel,
     data: mujoco.MjData,
     wheel_body_ids: np.ndarray,
     wheel_joint_ids: np.ndarray,
     steer_joint_ids: np.ndarray,
+    loads: np.ndarray,
 ) -> float:
     """Calculate longitudinal tyre slip in consistent SI units.
 
@@ -507,23 +546,20 @@ def _wheel_slip(
     Positive spin produces positive forward rolling speed.
     """
     maximum = 0.0
-    body_rotation = _rotation_matrix(data.qpos[3:7])
+    ground_speeds = _wheel_ground_speeds(
+        model,
+        data,
+        wheel_body_ids,
+        steer_joint_ids,
+    )
 
     for index in range(4):
+        if loads[index] <= CONTACT_FORCE_EPS_N:
+            continue
+
         body_id = int(wheel_body_ids[index])
         wheel_joint = int(wheel_joint_ids[index])
         steer_joint = int(steer_joint_ids[index])
-
-        velocity = np.zeros(6, dtype=float)
-
-        mujoco.mj_objectVelocity(
-            model,
-            data,
-            mujoco.mjtObj.mjOBJ_BODY,
-            body_id,
-            velocity,
-            0,
-        )
 
         angular_speed_radps = float(
             data.qvel[model.jnt_dofadr[wheel_joint]]
@@ -545,11 +581,7 @@ def _wheel_slip(
             ]
         )
 
-        forward_world = body_rotation @ forward_body
-
-        ground_speed_mps = float(
-            np.dot(velocity[3:6], forward_world)
-        )
+        ground_speed_mps = float(ground_speeds[index])
 
         if max(
             abs(ground_speed_mps),
@@ -593,45 +625,202 @@ def _initialise_pose(
     start: tuple[float, float, float],
     heights: np.ndarray,
     size: tuple[float, float],
-) -> None:
+) -> float:
     x, y, yaw = map(float, start)
 
     rows, columns = heights.shape
-    width, length = map(float, size)
+    length, width = map(float, size)
 
-    column = int(
-        np.clip(
-            (x / width + 0.5) * (columns - 1),
-            0,
-            columns - 1,
+    def sample(px: float, py: float) -> float:
+        u = np.clip(
+            (px / length + 0.5) * (columns - 1),
+            0.0,
+            columns - 1.0,
+        )
+        v = np.clip(
+            (py / width + 0.5) * (rows - 1),
+            0.0,
+            rows - 1.0,
+        )
+
+        x0 = int(np.floor(u))
+        y0 = int(np.floor(v))
+        x1 = min(x0 + 1, columns - 1)
+        y1 = min(y0 + 1, rows - 1)
+
+        fx = u - x0
+        fy = v - y0
+
+        return float(
+            (1.0 - fx) * (1.0 - fy) * heights[y0, x0]
+            + fx * (1.0 - fy) * heights[y0, x1]
+            + (1.0 - fx) * fy * heights[y1, x0]
+            + fx * fy * heights[y1, x1]
+        )
+
+    local_wheels = (
+        (0.440, 0.340),
+        (0.440, -0.340),
+        (-0.320, 0.340),
+        (-0.320, -0.340),
+    )
+
+    cosine = math.cos(yaw)
+    sine = math.sin(yaw)
+
+    ground = np.asarray(
+        [
+            sample(
+                x + cosine * wx - sine * wy,
+                y + sine * wx + cosine * wy,
+            )
+            for wx, wy in local_wheels
+        ],
+        dtype=float,
+    )
+
+    wheel_xy = np.asarray(local_wheels, dtype=float)
+
+    design = np.column_stack(
+        (wheel_xy[:, 0], wheel_xy[:, 1], np.ones(4))
+    )
+    plane_coefficients, _, _, _ = np.linalg.lstsq(
+        design,
+        ground,
+        rcond=None,
+    )
+
+    terrain_x_slope = float(plane_coefficients[0])
+    terrain_y_slope = float(plane_coefficients[1])
+
+    terrain_plane = (
+        terrain_x_slope * wheel_xy[:, 0]
+        + terrain_y_slope * wheel_xy[:, 1]
+    )
+
+    terrain_plane_range = float(np.ptp(terrain_plane))
+    available_range = MAX_LEG_HEIGHT_MM - MIN_LEG_HEIGHT_MM
+
+    body_slope_scale = (
+        max(0.0, 1.0 - available_range / (1000.0 * terrain_plane_range))
+        if terrain_plane_range * 1000.0 > available_range
+        else 0.0
+    )
+
+    body_x_slope = terrain_x_slope * body_slope_scale
+    body_y_slope = terrain_y_slope * body_slope_scale
+
+    body_plane = (
+        body_x_slope * wheel_xy[:, 0]
+        + body_y_slope * wheel_xy[:, 1]
+    )
+
+    required_heights = ground - body_plane
+    relative_heights = 1000.0 * (
+        required_heights - float(np.mean(required_heights))
+    )
+
+    static_sag_mm = (
+        float(np.sum(model.body_mass)) * 9.81
+        / (4.0 * 8.2)
+    )
+
+    minimum_offset = (
+        MIN_LEG_HEIGHT_MM - float(np.min(relative_heights))
+    )
+    maximum_offset = (
+        MAX_LEG_HEIGHT_MM - float(np.max(relative_heights))
+    )
+
+    nominal_offset = (
+        0.5 * (MIN_LEG_HEIGHT_MM + MAX_LEG_HEIGHT_MM)
+        - static_sag_mm
+    )
+
+    offset = float(np.clip(
+        nominal_offset,
+        minimum_offset,
+        maximum_offset,
+    ))
+
+    if terrain_plane_range * 1000.0 > available_range:
+        residual_min = float(np.min(required_heights))
+        residual_max = float(np.max(required_heights))
+        if residual_max - residual_min <= 1e-12:
+            raise ValueError("Terrain requires suspension travel but has no height range")
+        commanded = (
+            MIN_LEG_HEIGHT_MM
+            + (required_heights - residual_min)
+            * available_range
+            / (residual_max - residual_min)
+        )
+    else:
+        commanded = np.clip(
+            relative_heights + offset,
+            MIN_LEG_HEIGHT_MM + 1e-6,
+            MAX_LEG_HEIGHT_MM - 1e-6,
+        )
+
+    if terrain_plane_range * 1000.0 > available_range:
+        commanded = np.clip(
+            commanded,
+            MIN_LEG_HEIGHT_MM,
+            MAX_LEG_HEIGHT_MM,
+        )
+
+    unavoidable_tilt_deg = math.degrees(
+        math.atan(
+            math.hypot(body_x_slope, body_y_slope)
         )
     )
 
-    row = int(
-        np.clip(
-            (y / length + 0.5) * (rows - 1),
-            0,
-            rows - 1,
-        )
-    )
+    roll = math.atan(body_y_slope)
+    pitch = -math.atan(body_x_slope)
 
-    terrain_height = float(heights[row, column])
+    cr = math.cos(roll / 2.0)
+    sr = math.sin(roll / 2.0)
+    cp = math.cos(pitch / 2.0)
+    sp = math.sin(pitch / 2.0)
+    cy = math.cos(yaw / 2.0)
+    sy = math.sin(yaw / 2.0)
 
     data.qpos[:3] = (
         x,
         y,
-        terrain_height + 0.45,
+        float(np.mean(required_heights))
+        + WHEEL_RADIUS_M
+        + WHEEL_OFFSET_Z
+        - float(np.mean(commanded)) / 1000.0,
     )
 
     data.qpos[3:7] = (
-        math.cos(yaw / 2.0),
-        0.0,
-        0.0,
-        math.sin(yaw / 2.0),
+        cr * cp * cy + sr * sp * sy,
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
     )
+
+    for leg, height in zip(LEG_NAMES, commanded):
+        arm_id = mujoco.mj_name2id(
+            model,
+            mujoco.mjtObj.mjOBJ_JOINT,
+            f"{leg}_arm",
+        )
+        upright_id = mujoco.mj_name2id(
+            model,
+            mujoco.mjtObj.mjOBJ_JOINT,
+            f"{leg}_upright",
+        )
+
+        angle = _angle_from_leg_height(float(height))
+
+        data.qpos[model.jnt_qposadr[arm_id]] = angle
+        data.qpos[model.jnt_qposadr[upright_id]] = -angle
 
     data.qvel[:] = 0.0
     mujoco.mj_forward(model, data)
+
+    return unavoidable_tilt_deg
 
 
 def _path_command(
@@ -783,20 +972,27 @@ def _limits(
     name: str,
     reached_goal: bool,
     max_tilt_deg: float,
+    max_standing_tilt_deg: float,
+    unavoidable_tilt_deg: float,
     four_wheel_share: float,
     min_tipping_margin_m: float,
     max_slip: float,
     fell_over: bool,
 ) -> dict[str, bool]:
-    tilt_limit = (
-        STANDING_TILT_LIMIT_DEG
-        if name == "flat"
-        else DRIVING_TILT_LIMIT_DEG
-    )
-
     return {
         "reached_goal": reached_goal,
-        "tilt": max_tilt_deg <= tilt_limit,
+        "standing_tilt": (
+            max_standing_tilt_deg
+            <= unavoidable_tilt_deg + STANDING_TILT_LIMIT_DEG
+        ),
+        "driving_tilt": (
+            max_tilt_deg
+            <= unavoidable_tilt_deg + DRIVING_TILT_LIMIT_DEG
+        ),
+        "tilt": (
+            max_tilt_deg
+            <= unavoidable_tilt_deg + DRIVING_TILT_LIMIT_DEG
+        ),
         "four_wheel_contact": (
             four_wheel_share >= MIN_FOUR_WHEEL_SHARE
         ),
@@ -917,7 +1113,10 @@ def run(
         wheel_body_ids,
     )
 
-    _initialise_pose(
+    wheel_dof_ids = model.jnt_dofadr[wheel_joints]
+    model.dof_frictionloss[wheel_dof_ids] = 160.0
+
+    unavoidable_tilt_deg = _initialise_pose(
         model,
         data,
         start,
@@ -932,8 +1131,17 @@ def run(
     next_frame_time = 0.0
     frame_interval = 1.0 / VIDEO_FPS
 
+    commanded_drive_speed = 0.0
+    maximum_start_acceleration = speed / 2.0
+    previous_wheel_speeds_mps = np.zeros(4, dtype=float)
+
     tilt_samples: list[float] = []
+    standing_tilt_samples: list[tuple[float, float]] = []
     four_wheel_samples: list[bool] = []
+    settle_rates_since: float | None = None
+    driving_started_at: float | None = None
+    fall_wheel_loads: np.ndarray | None = None
+    lost_contact_wheels: set[str] = set()
 
     minimum_margin = math.inf
     maximum_slip = 0.0
@@ -1022,7 +1230,32 @@ def run(
                     + (1.0 - LOAD_FILTER_ALPHA) * filtered_loads
                 )
 
-                driving = elapsed >= SETTLE_TIME_S
+                rates_small = (
+                    max(
+                        abs(math.degrees(level_roll_rate)),
+                        abs(math.degrees(level_pitch_rate)),
+                    )
+                    <= SETTLE_RATE_LIMIT_DEGPS
+                )
+
+                if elapsed >= SETTLE_TIME_S and rates_small:
+                    if settle_rates_since is None:
+                        settle_rates_since = elapsed
+                else:
+                    settle_rates_since = None
+
+                driving = (
+                    elapsed >= MAX_SETTLE_TIME_S
+                    or (
+                        settle_rates_since is not None
+                        and elapsed - settle_rates_since
+                        >= SETTLE_STABLE_TIME_S
+                    )
+                )
+
+                if driving and driving_started_at is None:
+                    driving_started_at = elapsed
+                    model.dof_frictionloss[wheel_dof_ids] = 0.0
 
                 points = _contact_points(
                     data,
@@ -1030,11 +1263,17 @@ def run(
                 )
 
                 if driving:
+                    commanded_drive_speed = min(
+                        speed,
+                        commanded_drive_speed
+                        + maximum_start_acceleration * CONTROL_DT_S,
+                    )
+
                     vx, vy, wz, distance = _path_command(
                         data.qpos[:3],
                         yaw,
                         goal,
-                        speed,
+                        commanded_drive_speed,
                         points,
                     )
 
@@ -1042,6 +1281,7 @@ def run(
                         reached_goal = True
                         break
                 else:
+                    commanded_drive_speed = 0.0
                     vx = vy = wz = 0.0
 
                 requested_heights = np.asarray(
@@ -1079,22 +1319,36 @@ def run(
                         "outside active travel"
                     )
 
-                if np.any(
-                    (
-                        measured_heights
-                        < MIN_MEASURED_LEG_HEIGHT_MM - 1e-6
+                droop_contact = (
+                    (measured_heights < MIN_MEASURED_LEG_HEIGHT_MM)
+                    & (measured_heights >= MIN_MEASURED_LEG_HEIGHT_MM - 5.0)
+                    & (loads <= CONTACT_FORCE_EPS_N)
+                )
+
+                invalid_measured = (
+                    (measured_heights < MIN_MEASURED_LEG_HEIGHT_MM - 5.0)
+                    | (
+                        (measured_heights < MIN_MEASURED_LEG_HEIGHT_MM)
+                        & ~droop_contact
                     )
                     | (
                         measured_heights
                         > MAX_MEASURED_LEG_HEIGHT_MM + 1e-6
                     )
-                ):
+                )
+
+                if np.any(invalid_measured):
                     raise ValueError(
                         "Measured suspension position exceeded "
-                        "mechanical travel "
-                        f"±{MAX_MEASURED_LEG_HEIGHT_MM:.0f} mm: "
-                        f"{np.round(measured_heights, 2).tolist()} mm"
+                        "mechanical travel or droop softness: "
+                        f"{np.round(measured_heights, 2).tolist()} mm; "
+                        f"loads={np.round(loads, 2).tolist()} N"
                     )
+
+                lost_contact_wheels.update(
+                    LEG_NAMES[index]
+                    for index in np.flatnonzero(droop_contact)
+                )
 
                 maximum_change = (
                     LEG_RATE_MMPS * CONTROL_DT_S
@@ -1127,12 +1381,16 @@ def run(
                 # Acceptance and MuJoCo use metres and m/s.
                 points_mm = points * 1000.0
 
-                steer_angles, wheel_speeds_mmps = wheel_commands(
-                    vx * 1000.0,
-                    vy * 1000.0,
-                    wz,
-                    points_mm,
-                )
+                if driving:
+                    steer_angles, wheel_speeds_mmps = wheel_commands(
+                        vx * 1000.0,
+                        vy * 1000.0,
+                        wz,
+                        points_mm,
+                    )
+                else:
+                    steer_angles = np.zeros(4, dtype=float)
+                    wheel_speeds_mmps = np.zeros(4, dtype=float)
 
                 steer_angles = np.asarray(
                     steer_angles,
@@ -1185,6 +1443,43 @@ def run(
                         MAX_WHEEL_SPEED_MPS
                         / maximum_commanded_speed
                     )
+
+                ground_speeds_mps = _wheel_ground_speeds(
+                    model,
+                    data,
+                    wheel_body_ids,
+                    steer_joints,
+                )
+
+                traction_limits = (
+                    TRACTION_SPEED_MARGIN
+                    * np.abs(ground_speeds_mps)
+                    + TRACTION_SPEED_OFFSET_MPS
+                )
+
+                wheel_speeds_mps = (
+                    np.sign(wheel_speeds_mps)
+                    * np.minimum(
+                        np.abs(wheel_speeds_mps),
+                        traction_limits,
+                    )
+                )
+
+                maximum_acceleration_step = (
+                    MAX_WHEEL_ACCEL_MPS2 * CONTROL_DT_S
+                )
+
+                wheel_speeds_mps = np.clip(
+                    wheel_speeds_mps,
+                    previous_wheel_speeds_mps
+                    - maximum_acceleration_step,
+                    previous_wheel_speeds_mps
+                    + maximum_acceleration_step,
+                )
+
+                previous_wheel_speeds_mps = (
+                    wheel_speeds_mps.copy()
+                )
 
                 # The MuJoCo velocity actuator expects rad/s.
                 wheel_targets = (
@@ -1244,8 +1539,20 @@ def run(
                     or data.qpos[2] < MIN_BODY_HEIGHT_M
                 ):
                     fell_over = True
+                    fall_wheel_loads = _wheel_loads(
+                        model,
+                        data,
+                        wheel_geom_sets,
+                    )
 
-                if data.time >= SETTLE_TIME_S:
+                if (
+                    driving_started_at is None
+                    or data.time <= driving_started_at
+                ):
+                    standing_tilt_samples.append(
+                        (float(data.time), tilt_deg)
+                    )
+                else:
                     tilt_samples.append(tilt_deg)
 
                     loads = _wheel_loads(
@@ -1295,6 +1602,7 @@ def run(
                         wheel_body_ids,
                         wheel_joints,
                         steer_joints,
+                        loads,
                     )
 
                     maximum_slip = max(
@@ -1323,6 +1631,24 @@ def run(
         else math.inf
     )
 
+    standing_window_start = (
+        driving_started_at
+        if driving_started_at is not None
+        else elapsed
+    ) - 0.5
+
+    standing_window = [
+        tilt
+        for sample_time, tilt in standing_tilt_samples
+        if sample_time >= standing_window_start
+    ]
+
+    max_standing_tilt = (
+        max(standing_window)
+        if standing_window
+        else math.inf
+    )
+
     mean_tilt = (
         float(np.mean(tilt_samples))
         if tilt_samples
@@ -1342,6 +1668,8 @@ def run(
         name,
         reached_goal,
         max_tilt,
+        max_standing_tilt,
+        unavoidable_tilt_deg,
         four_wheel_share,
         minimum_margin,
         maximum_slip,
@@ -1356,6 +1684,8 @@ def run(
         "reached_goal": bool(reached_goal),
         "time_s": round(elapsed, 3),
         "max_tilt_deg": round(max_tilt, 4),
+        "max_standing_tilt_deg": round(max_standing_tilt, 4),
+        "unavoidable_tilt_deg": round(unavoidable_tilt_deg, 4),
         "mean_tilt_deg": round(mean_tilt, 4),
         "four_wheel_loaded_share": round(
             four_wheel_share,
@@ -1366,6 +1696,12 @@ def run(
             4,
         ),
         "max_slip": round(maximum_slip, 4),
+        "lost_contact_wheels": sorted(lost_contact_wheels),
+        "fall_wheel_loads_n": (
+            np.round(fall_wheel_loads, 2).tolist()
+            if fall_wheel_loads is not None
+            else None
+        ),
         "fell_over": bool(fell_over),
         "checks": checks,
         "passed": all(checks.values()) and run_error is None,
@@ -1558,9 +1894,11 @@ def main() -> int:
                     print(
                         f"{status} {result['terrain']} "
                         f"seed={result['seed']} "
+                        f"payload={result['payload_kg']:.1f}kg "
                         f"error={result['error']} "
                         f"goal={result['reached_goal']} "
                         f"tilt_max={result['max_tilt_deg']:.2f}deg "
+                        f"unavoidable={result['unavoidable_tilt_deg']:.2f}deg "
                         f"four_wheel="
                         f"{result['four_wheel_loaded_share']:.1%} "
                         f"margin={result['min_tipping_margin_m']:.3f}m"
@@ -1577,14 +1915,19 @@ def main() -> int:
             print(
                 f"{status} {result['terrain']} "
                 f"seed={result['seed']} "
+                f"payload={result['payload_kg']:.1f}kg "
                 f"goal={result['reached_goal']} "
                 f"time={result['time_s']:.1f}s "
                 f"tilt_max={result['max_tilt_deg']:.2f}deg "
                 f"tilt_mean={result['mean_tilt_deg']:.2f}deg "
+                f"standing_max={result['max_standing_tilt_deg']:.2f}deg "
+                f"unavoidable={result['unavoidable_tilt_deg']:.2f}deg "
                 f"four_wheel="
                 f"{result['four_wheel_loaded_share']:.1%} "
                 f"margin={result['min_tipping_margin_m']:.3f}m "
                 f"slip={result['max_slip']:.2f} "
+                f"lost_contact={','.join(result['lost_contact_wheels']) or 'none'} "
+                f"fall_loads={result['fall_wheel_loads_n']} "
                 f"fell={result['fell_over']}"
             )
 

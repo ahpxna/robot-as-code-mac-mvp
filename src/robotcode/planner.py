@@ -99,6 +99,8 @@ VERBS = {
     "put": ["dat", "de", "bo", "put", "place", "leave", "drop", "set"],
     "stop": ["dung", "dung lai", "stop", "halt", "thoi"],
     "status": ["trang thai", "status", "pin", "battery", "bao cao", "report"],
+    # Accented for the same reason: "hai" typed with another accent is a number or a pronoun.
+    "harvest": ["hái", "thu hoạch", "harvest"],
     "look": ["nhin xung quanh", "nhin quanh", "quan sat", "look around", "what do you see", "thay gi", "co gi"],
     # Accented entries only match input whose diacritics agree: "gập" (fold) is not "gắp" (grasp).
     "fold": ["gập lại", "gập", "gập chân", "thu gọn", "thu chân", "biến hình", "biến thành logo", "fold",
@@ -258,6 +260,10 @@ class RulePlanner:
             if verb in ("fold", "unfold"):
                 steps.append(SkillCall.make("fold_robot" if verb == "fold" else "unfold_robot"))
                 intent = intent or verb
+                continue
+            if any(v == "harvest" for _, v in verbs):
+                steps.append(SkillCall.make("harvest", target=locs[0].value if locs else None))
+                intent = intent or "harvest"
                 continue
             if verb == "status":
                 steps.append(SkillCall.make("get_robot_status"))

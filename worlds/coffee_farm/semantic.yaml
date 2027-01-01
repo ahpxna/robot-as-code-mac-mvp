@@ -1,0 +1,78 @@
+name: coffee_farm
+world_file: world.xml
+
+map:
+  resolution: 0.05
+  lidar_resolution: 0.025
+  bounds: [-0.3, -0.3, 9.3, 7.3]
+
+rooms:
+  row_1:
+    rect: [1.6, 1.3, 6.8, 3.1]
+    aliases: [row 1, first row, hàng 1, hàng một, hàng thứ nhất, luống 1, luống một]
+  row_2:
+    rect: [1.6, 4.0, 6.8, 5.8]
+    aliases: [row 2, second row, hàng 2, hàng hai, hàng thứ hai, luống 2, luống hai]
+
+surfaces: {}
+
+places:
+  tree_1:
+    pose: [2.5, 2.2]
+    kind: tree
+    radius: 0.45
+    aliases: [tree 1, cây 1, cây số 1]
+  tree_2:
+    pose: [4.2, 2.2]
+    kind: tree
+    radius: 0.45
+    aliases: [tree 2, cây 2, cây số 2]
+  tree_3:
+    pose: [5.9, 2.2]
+    kind: tree
+    radius: 0.45
+    aliases: [tree 3, cây 3, cây số 3]
+  tree_4:
+    pose: [2.5, 4.9]
+    kind: tree
+    radius: 0.45
+    aliases: [tree 4, cây 4, cây số 4]
+  tree_5:
+    pose: [4.2, 4.9]
+    kind: tree
+    radius: 0.45
+    aliases: [tree 5, cây 5, cây số 5]
+  tree_6:
+    pose: [5.9, 4.9]
+    kind: tree
+    radius: 0.45
+    aliases: [tree 6, cây 6, cây số 6]
+  station:
+    pose: [1.0, 3.5, 3.14159]
+    aliases: [station, collection point, trạm thu gom, điểm tập kết, trạm sạc, dock]
+
+user: {}
+
+start_pose: [1.0, 1.0, 0.0]
+
+orchard:
+  branches: 8
+  heights: [0.50, 1.45]
+  branch_length: [0.30, 0.42]
+  branch_stiffness: 12
+  node_spacing: 0.045
+  node_fill: 0.55
+  max_per_node: 3
+  leaves_per_node: 2
+  ripeness:
+    ripe: 0.5
+    turning: 0.2
+    green: 0.3
+  cherry_radius: [0.0075, 0.0005]
+  # Pull that detaches a robusta cherry, mean and spread in N.
+  stem_strength:
+    ripe: [3.5, 0.5]
+    turning: [6.0, 0.8]
+    green: [8.0, 1.0]
+  # Assumed: only the rupture force (about 38 N) is published, not the force that starts a bruise.
+  bruise_force: 8.0

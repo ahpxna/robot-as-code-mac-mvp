@@ -98,9 +98,9 @@ def robot_mjcf(spec: dict, *, floating: bool = True, pose=(0.0, 0.0, 0.0)) -> ET
         _build_base(spec, base, actuators, sensors)
     arm = spec.get("arm")
     if arm:
-        if arm.get("kind") != "cartesian":
-            raise ValueError(f"unsupported arm kind {arm.get('kind')!r} (supported: cartesian)")
-        wrist = _build_cartesian_arm(spec, base, actuators, sensors)
+        if arm.get("kind") not in ARM_BUILDERS:
+            raise ValueError(f"unsupported arm kind {arm.get('kind')!r} (supported: {', '.join(ARM_BUILDERS)})")
+        wrist = ARM_BUILDERS[arm["kind"]](spec, base, actuators, sensors)
         if has_gripper(spec):
             _build_parallel_gripper(spec, wrist, actuators, sensors, equality)
     _build_sensors(spec, base, sensors)
@@ -419,6 +419,98 @@ def _build_cartesian_arm(spec: dict, base: ET.Element, actuators: ET.Element, se
     return wrist
 
 
+def _build_gantry_arm(spec: dict, base: ET.Element, actuators: ET.Element, sensors: ET.Element) -> ET.Element:
+    """Build the portal carriage, telescoping probe and rotating gripper mount."""
+    arm = spec["arm"]
+    joints = arm["joints"]
+    if set(joints) != {"lift", "side", "reach", "roll"}:
+        raise ValueError("gantry arm needs joints lift (z), side (y), reach (x) and roll (about x)")
+
+    mast = arm["mast"]
+    mx, spacing, height = mast["x"], mast["spacing"], mast["height"]
+    dx, dy = mast["size"]
+    top = chassis_top(spec)
+
+    for name, sign in (("mast_left", 1), ("mast_right", -1)):
+        el(base, "geom", name=name, type="box", size=[dx / 2, dy / 2, (height - top) / 2],
+           pos=[mx, sign * spacing / 2, (height + top) / 2],
+           mass=2.0, rgba=_MAST_RGBA, **ROBOT_COLLISION)
+    el(base, "geom", name="mast_top_beam", type="box", size=[dx / 2, (spacing - dy) / 2, dy / 2],
+       pos=[mx, 0, height - dy / 2], mass=2.0, rgba=_MAST_RGBA, **ROBOT_COLLISION)
+
+    lift = joints["lift"]
+    lo, hi = lift["range"]
+    lift_link = el(base, "body", name="lift_link", pos=[mx, 0, lo])
+    el(lift_link, "joint", name="lift", type="slide", axis=[0, 0, 1], range=[lo, hi], ref=lo,
+       damping=lift["damping"], armature=0.05)
+    el(lift_link, "geom", name="cross_rail", type="box", size=[0.015, spacing / 2, 0.015],
+       pos=[0, 0, 0.05], mass=lift["mass"], rgba=_ARM_RGBA, **ROBOT_COLLISION)
+
+    tray = arm["tray"]
+    x0, x1 = [x - mx for x in tray["x"]]
+    y, drop, depth, wall = tray["y"], tray["drop"], tray["depth"], tray["wall"]
+    xc, hx = (x0 + x1) / 2, (x1 - x0) / 2
+    floor_z = -drop - depth
+    wall_z = -drop - depth / 2
+    tray_attrs = dict(type="box", rgba=_ARM_RGBA, friction=[0.6, 0.005, 0.0001], **ROBOT_COLLISION)
+
+    el(lift_link, "geom", name="tray_floor", size=[hx, y, wall / 2],
+       pos=[xc, 0, floor_z - wall / 2], mass=0.3, **tray_attrs)
+    for name, sign in (("tray_left", 1), ("tray_right", -1)):
+        el(lift_link, "geom", name=name, size=[hx - wall, wall / 2, depth / 2],
+           pos=[xc, sign * (y - wall / 2), wall_z], mass=0.05, **tray_attrs)
+    for name, sign in (("tray_front", 1), ("tray_back", -1)):
+        el(lift_link, "geom", name=name, size=[wall / 2, y, depth / 2],
+           pos=[xc + sign * (hx - wall / 2), 0, wall_z], mass=0.05, **tray_attrs)
+    el(lift_link, "site", name="tray_volume", type="box", size=[hx - wall, y - wall, depth / 2],
+       pos=[xc, 0, wall_z], rgba=[0, 0, 0, 0])
+
+    cam = spec["sensors"].get("carriage_camera")
+    if cam:
+        cx, cz = cam["x"] - mx, cam["z"]
+        pitch = math.radians(cam["pitch_deg"])
+        el(lift_link, "geom", name="carriage_camera_housing", type="box", size=[0.025, 0.035, 0.02],
+           pos=[cx - 0.026, 0, cz], mass=0.05, rgba=_DARK_RGBA, contype=0, conaffinity=0)
+        el(lift_link, "camera", name="carriage_camera", pos=[cx, 0, cz],
+           xyaxes=[0, -1, 0, math.sin(pitch), 0, math.cos(pitch)], fovy=cam["fovy_deg"])
+
+    side = joints["side"]
+    side_link = el(lift_link, "body", name="side_link", pos=[0, 0, 0])
+    el(side_link, "joint", name="side", type="slide", axis=[0, 1, 0], range=side["range"],
+       damping=side["damping"], armature=0.01)
+    el(side_link, "geom", name="side_carriage", type="box", size=[0.022, 0.025, 0.023],
+       pos=[0, 0, 0.025], mass=side["mass"], rgba=_DARK_RGBA, **ROBOT_COLLISION)
+
+    reach = joints["reach"]
+    probe = arm["probe"]
+    front = probe["x"] - mx
+    tail = front - reach["range"][1] - 0.05
+    reach_link = el(side_link, "body", name="reach_link", pos=[0, 0, 0])
+    el(reach_link, "joint", name="reach", type="slide", axis=[1, 0, 0], range=reach["range"],
+       damping=reach["damping"], armature=0.02)
+    el(reach_link, "geom", name="probe", type="cylinder", fromto=[tail, 0, 0, front, 0, 0],
+       size=[probe["radius"]], mass=reach["mass"], rgba=_ARM_RGBA, **ROBOT_COLLISION)
+
+    roll = joints["roll"]
+    roll_range = [math.radians(v) for v in roll["range"]]
+    roll_link = el(reach_link, "body", name="roll_link", pos=[front, 0, 0])
+    el(roll_link, "joint", name="roll", type="hinge", axis=[1, 0, 0], range=roll_range,
+       damping=roll["damping"], armature=0.002)
+    el(roll_link, "geom", name="roll_collar", type="cylinder", fromto=[-0.012, 0, 0, 0, 0, 0],
+       size=[probe["radius"]], mass=roll["mass"], rgba=_DARK_RGBA, **ROBOT_COLLISION)
+
+    for name, joint in joints.items():
+        limits = roll_range if name == "roll" else joint["range"]
+        el(actuators, "position", name=f"{name}_motor", joint=name, kp=joint["kp"], ctrlrange=limits,
+           forcerange=[-joint["force"], joint["force"]])
+        el(sensors, "jointpos", name=f"{name}_encoder", joint=name)
+        el(sensors, "actuatorfrc", name=f"{name}_effort", actuator=f"{name}_motor")
+    return roll_link
+
+
+ARM_BUILDERS = {"cartesian": _build_cartesian_arm, "gantry": _build_gantry_arm}
+
+
 def _build_parallel_gripper(spec: dict, wrist: ET.Element, actuators: ET.Element, sensors: ET.Element,
                             equality: ET.Element) -> None:
     g = spec["gripper"]
@@ -428,10 +520,12 @@ def _build_parallel_gripper(spec: dict, wrist: ET.Element, actuators: ET.Element
     fl, ft, fh = finger["length"], finger["thickness"], finger["height"]
     half_open = g["max_opening"] / 2
     travel = half_open - 0.002
+    palm = [v / 2 for v in g.get("palm", [0.04, 2 * (half_open + ft + 0.008), 0.05])]
     gripper = el(wrist, "body", name="gripper_link", pos=[0, 0, -spec["arm"]["wrist_drop"]])
-    el(gripper, "geom", name="palm", type="box", size=[0.02, half_open + ft + 0.008, 0.025],
-       mass=0.25, rgba=_DARK_RGBA, **ROBOT_COLLISION)
-    el(gripper, "site", name="grasp_site", pos=[0.02 + fl / 2, 0, 0], size=[0.008], rgba=[1, 0.85, 0, 0.5])
+    el(gripper, "geom", name="palm", type="box", size=palm, mass=g.get("palm_mass", 0.25), rgba=_DARK_RGBA,
+       **ROBOT_COLLISION)
+    el(gripper, "site", name="grasp_site", pos=[palm[0] + finger.get("grasp", fl / 2), 0, 0], size=[0.008],
+       rgba=[1, 0.85, 0, 0.5])
     wrist_cam = spec["sensors"].get("wrist_camera")
     if wrist_cam:
         # Eye-in-hand camera on top of the palm, looking forward and down between the fingers.
@@ -441,7 +535,7 @@ def _build_parallel_gripper(spec: dict, wrist: ET.Element, actuators: ET.Element
         el(gripper, "camera", name="wrist_camera", pos=[0.013, 0, 0.036],
            xyaxes=[0, -1, 0, math.sin(pitch), 0, math.cos(pitch)], fovy=wrist_cam["fovy_deg"])
     for side, sign in (("left", 1), ("right", -1)):
-        body = el(gripper, "body", name=f"finger_{side}", pos=[0.02, sign * (half_open + ft / 2), 0])
+        body = el(gripper, "body", name=f"finger_{side}", pos=[palm[0], sign * (half_open + ft / 2), 0])
         el(body, "joint", name=f"finger_{side}", type="slide", axis=[0, -sign, 0], range=[0, travel],
            damping=g.get("damping", 4.0), armature=0.002)
         el(body, "geom", name=f"finger_{side}_pad", type="box", size=[fl / 2, ft / 2, fh / 2], pos=[fl / 2, 0, 0],
