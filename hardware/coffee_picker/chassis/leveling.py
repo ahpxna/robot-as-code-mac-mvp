@@ -149,6 +149,7 @@ class Leveler:
         wheel_loads,
         cog_offset_xy,
         driving: bool,
+        *, clearance_rise_mm=None, stable_rise_mm=0.0,
     ):
         """Return rate-limited wheel-height commands in millimetres."""
         try:
@@ -240,7 +241,17 @@ class Leveler:
 
         target = _target_heights(a, p, self._warp_mm)
 
-        # Recenter at the upper travel limit: body as low as possible.
+        if clearance_rise_mm is not None:
+            # A common shift preserves plane/warp; negative h raises the body.
+            lowering = float(np.mean(target - heights))
+            shift = max(0.0, min(
+                lowering + clearance_rise_mm,
+                lowering + stable_rise_mm,
+                float(np.min(target)) - LEG_MIN_MM,
+            ))
+            target -= shift
+
+        # Enforce active travel after the common-mode adjustment.
         target = np.clip(target, LEG_MIN_MM, LEG_MAX_MM)
 
         # Scale the whole move so intermediate commands preserve its geometry.

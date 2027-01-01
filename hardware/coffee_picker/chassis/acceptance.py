@@ -16,13 +16,13 @@ if __package__:
     from .chassis_model import build_xml
     from .leveling import Leveler
     from .steering import wheel_commands
-    from .terrain import make
+    from .terrain import make, _sample_height
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from chassis_model import build_xml
     from leveling import Leveler
     from steering import wheel_commands
-    from terrain import make
+    from terrain import make, _sample_height
 
 
 LEG_NAMES = ("FL", "FR", "RL", "RR")
@@ -1125,6 +1125,13 @@ def run(
     )
 
     leveler = Leveler()
+    # CAD low underside, including tunnel and battery pods (metres).
+    xx, yy = np.meshgrid(np.linspace(-.30, .30, 31),
+                         np.linspace(-.28, .28, 29))
+    mask = ((abs(yy) <= .125) | ((abs(xx) <= .23) & (abs(yy) <= .15))
+            | ((abs(xx) <= .15) & (abs(yy) >= .155)))
+    underside = np.column_stack((xx[mask], yy[mask],
+                                 np.full(np.count_nonzero(mask), -.194)))
 
     renderer, writer = _make_renderer(model, video_path)
 
@@ -1284,6 +1291,23 @@ def run(
                     commanded_drive_speed = 0.0
                     vx = vy = wz = 0.0
 
+                ride = {}
+                if name == "cross_axle":
+                    rotation = _rotation_matrix(data.qpos[3:7])
+                    # Sample the underside swept 0.6 m body-forward.
+                    offsets = np.linspace(0.0, .6, 31)
+                    surface = underside @ rotation.T + data.qpos[:3]
+                    sweep = surface[None, :, :] + offsets[:, None, None] * (
+                        np.array([math.cos(yaw), math.sin(yaw), 0.0]))
+                    ground = _sample_height(heights, size, sweep[..., 0], sweep[..., 1])
+                    rise = float(np.max(ground + .020 - sweep[..., 2]))
+                    margin = _support_margin(data.xpos[wheel_body_ids], loads,
+                                             _mass_centre(model, data))
+                    # Reserve margin for CG shift and arm travel (|dx| <= .75|dh|).
+                    stable = max(0.0, margin) / (np.linalg.norm(rotation[:2, 2]) + .75)
+                    vertical = max(.1, float(rotation[2, 2]))
+                    ride = dict(clearance_rise_mm=1000.0 * rise / vertical,
+                                stable_rise_mm=1000.0 * stable)
                 requested_heights = np.asarray(
                     leveler.step(
                         CONTROL_DT_S,
@@ -1295,6 +1319,7 @@ def run(
                         filtered_loads.copy(),
                         cog_offset_mm.copy(),
                         driving,
+                        **ride,
                     ),
                     dtype=float,
                 )
