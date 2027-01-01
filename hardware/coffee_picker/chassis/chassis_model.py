@@ -346,7 +346,7 @@ def _corner(
     _box(
         housing,
         f"{name}_housing_geom",
-        (WHEEL_OFFSET_X, 0, 0.045),
+        (x_sign * WHEEL_OFFSET_X, 0, 0.045),
         (0.035, 0.035, 0.075),
         0.0,
         collision=False,
@@ -364,7 +364,7 @@ def _corner(
         housing,
         "body",
         name=f"{name}_steer",
-        pos=_vec(WHEEL_OFFSET_X, 0, WHEEL_OFFSET_Z),
+        pos=_vec(x_sign * WHEEL_OFFSET_X, 0, WHEEL_OFFSET_Z),
     )
 
     _add(
