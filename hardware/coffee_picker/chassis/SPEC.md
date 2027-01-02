@@ -1,5 +1,9 @@
 # Terrain chassis: frozen interfaces (mm, kg, N, degrees). Every piece must fit these numbers; do not change them, report conflicts.
 Purpose: 4-wheel-leg base for a coffee harvester on steep, uneven, soft ground with narrow paths. Independent suspension, active body levelling, 4 driven and 4 steered wheels. No picking arm yet, only a payload deck. Low centre of gravity comes first.
+
+**Prototype status: fabrication hold.** The reconciled simulation mass is 211 kg without payload and 261 kg with 50 kg onboard. Loaded centre of gravity is 371 mm above the ground at low ride height. The 230 kg / 300 mm design targets remain open. The separate terrain-preview experiment (`coffee-chassis-clearance`) reached the cross-axle goal with 50 kg on seed 0 at 0.4 m/s, but failed tilt, wheel-contact and slip criteria. That experiment also failed the 25° side-slope and 30° climb scenarios with 50 kg.
+
+Release requires a revised CAD mass budget and clearance sweep, matching CAD and simulation collision envelopes, and terrain acceptance with the declared payload and unchanged thresholds. Verify brake holding, loss of power and suspension faults on a restrained prototype under controlled test conditions before field deployment.
 ## Layout
 - Four equal corners. Everything below is the FRONT LEFT corner; right = mirror in y, rear = mirror in x (except the spring lanes, see below).
 - Longitudinal double control arms (parallelogram running ALONG the body, front legs lead, rear legs trail). Reason: at 680 track, lateral wishbones are only about 165 long and give about 190 of wheel travel; 420 is needed. The parallelogram keeps the steering axis upright.
