@@ -67,7 +67,8 @@ MAX_RUN_TIME_S = 120.0
 
 GOAL_TOLERANCE_M = 0.35
 SLOWDOWN_DISTANCE_M = 1.0
-HEADING_GAIN = 1.5
+HEADING_GAIN = 1.5  # inverse metres
+MAX_STEER_RATE_RADPS = 0.60
 MAX_YAW_RATE_RADPS = 0.35
 
 TILT_FAILURE_DEG = 45.0
@@ -271,43 +272,48 @@ def _wheel_geometries(
     return tuple(result)
 
 
-def _wheel_loads(
+def _ground_contacts(
     model: mujoco.MjModel,
     data: mujoco.MjData,
     wheel_geom_sets: tuple[frozenset[int], ...],
-) -> np.ndarray:
-    loads = np.zeros(4, dtype=float)
-    force = np.zeros(6, dtype=float)
-
-    for contact_index in range(data.ncon):
-        contact = data.contact[contact_index]
-
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vertical reactions, centres of pressure and terrain normals in world axes."""
+    loads = np.zeros(4)
+    points = np.zeros((4, 3))
+    normals = np.zeros_like(points)
+    wrench = np.empty(6)
+    for j, contact in enumerate(data.contact):
         if contact.efc_address < 0:
             continue
+        first, second = contact.geom1, contact.geom2
+        if model.geom_bodyid[first] == 0:
+            tyre, sign = second, 1.0
+        elif model.geom_bodyid[second] == 0:
+            tyre, sign = first, -1.0
+        else:
+            continue
+        i = next((k for k, ids in enumerate(wheel_geom_sets) if tyre in ids), None)
+        if i is None:
+            continue
+        mujoco.mj_contactForce(model, data, j, wrench)
+        frame = contact.frame.reshape(3, 3)
+        reaction = sign * float(wrench[:3] @ frame[:, 2])
+        loads[i] += reaction
+        points[i] += reaction * contact.pos
+        normals[i] += sign * wrench[0] * frame[0]
+    loaded = loads > CONTACT_FORCE_EPS_N
+    points[loaded] /= loads[loaded, None]
+    points[~loaded] = np.nan
+    lengths = np.linalg.norm(normals, axis=1)
+    valid = lengths > 1e-9
+    normals[valid] /= lengths[valid, None]
+    normals[~valid] = (0, 0, 1)
+    return np.maximum(loads, 0.0), points, normals
 
-        mujoco.mj_contactForce(
-            model,
-            data,
-            contact_index,
-            force,
-        )
 
-        frame = np.asarray(contact.frame).reshape(3, 3)
-        normal_world = frame[0]
+def _wheel_loads(model, data, wheel_geom_sets):
+    return _ground_contacts(model, data, wheel_geom_sets)[0]
 
-        vertical_force = abs(
-            float(force[0] * normal_world[2])
-        )
-
-        for leg_index, geom_ids in enumerate(wheel_geom_sets):
-            if (
-                contact.geom1 in geom_ids
-                or contact.geom2 in geom_ids
-            ):
-                loads[leg_index] += vertical_force
-                break
-
-    return loads
 
 
 def _contact_points(
@@ -403,57 +409,10 @@ def _support_margin(
     if not np.all(np.isfinite(cog_world)):
         return -1.0
 
-    centre = np.mean(active, axis=0)
-    centred = active - centre
+    # Project along gravity, including when the four patches are noncoplanar.
+    support_2d = active[:, :2]
+    cog_2d = cog_world[:2]
 
-    _, singular_values, vh = np.linalg.svd(
-        centred,
-        full_matrices=False,
-    )
-
-    if len(singular_values) < 2 or singular_values[1] < 1e-8:
-        return -1.0
-
-    normal = vh[-1]
-
-    if normal[2] < 0:
-        normal = -normal
-
-    gravity = np.array([0.0, 0.0, -1.0])
-    denominator = float(np.dot(normal, gravity))
-
-    if abs(denominator) < 1e-8:
-        return -1.0
-
-    distance = float(
-        np.dot(normal, centre - cog_world) / denominator
-    )
-
-    projected_cog = cog_world + distance * gravity
-
-    axis_u = vh[0].copy()
-    axis_u /= np.linalg.norm(axis_u)
-
-    axis_v = np.cross(normal, axis_u)
-    axis_v /= np.linalg.norm(axis_v)
-
-    relative_support = active - centre
-
-    support_2d = np.column_stack(
-        (
-            relative_support @ axis_u,
-            relative_support @ axis_v,
-        )
-    )
-
-    relative_cog = projected_cog - centre
-
-    cog_2d = np.array(
-        [
-            np.dot(relative_cog, axis_u),
-            np.dot(relative_cog, axis_v),
-        ]
-    )
 
     hull = _convex_hull_2d(support_2d)
 
@@ -482,127 +441,58 @@ def _support_margin(
     return min(margins) if margins else -1.0
 
 
-def _wheel_ground_speeds(
-    model: mujoco.MjModel,
-    data: mujoco.MjData,
-    wheel_body_ids: np.ndarray,
-    steer_joint_ids: np.ndarray,
-) -> np.ndarray:
-    body_rotation = _rotation_matrix(data.qpos[3:7])
-    ground_speeds = np.zeros(4, dtype=float)
-
-    for index in range(4):
-        velocity = np.zeros(6, dtype=float)
-
-        mujoco.mj_objectVelocity(
-            model,
-            data,
-            mujoco.mjtObj.mjOBJ_BODY,
-            int(wheel_body_ids[index]),
-            velocity,
-            0,
-        )
-
-        steering_angle = float(
-            data.qpos[
-                model.jnt_qposadr[int(steer_joint_ids[index])]
-            ]
-        )
-
-        forward_body = np.array([
-            math.cos(steering_angle),
-            math.sin(steering_angle),
-            0.0,
-        ])
-
-        forward_world = body_rotation @ forward_body
-
-        ground_speeds[index] = float(
-            np.dot(velocity[3:6], forward_world)
-        )
-
-    return ground_speeds
+def _rolling_directions(axes: np.ndarray, normals: np.ndarray) -> np.ndarray:
+    directions = np.cross(axes, normals)
+    return directions / np.maximum(np.linalg.norm(directions, axis=1)[:, None], 1e-9)
 
 
-def _wheel_slip(
-    model: mujoco.MjModel,
-    data: mujoco.MjData,
-    wheel_body_ids: np.ndarray,
-    wheel_joint_ids: np.ndarray,
-    steer_joint_ids: np.ndarray,
-    loads: np.ndarray,
-) -> float:
-    """Calculate longitudinal tyre slip in consistent SI units.
+def _rolling_speeds(
+    model, data, wheel_body_ids, wheel_joint_ids, points, normals
+) -> tuple[np.ndarray, np.ndarray]:
+    """Resolve hub motion and rolling speed along each contact tangent.
 
-    MuJoCo joint velocity is rad/s.
-    Wheel radius is metres.
-    Both wheel peripheral speed and ground speed are therefore m/s.
-
-    mj_objectVelocity returns angular velocity followed by linear
-    velocity. With flg_local=0, the linear component is world-frame
-    velocity of the wheel body origin.
-
-    The wheel joint axis is +Y after the steering transform.
-    Positive spin produces positive forward rolling speed.
+    Use the carrier velocity at the patch, including leg motion and steering.
+    Separating spin avoids counting body pitch as longitudinal slip.
     """
-    maximum = 0.0
-    ground_speeds = _wheel_ground_speeds(
-        model,
-        data,
-        wheel_body_ids,
-        steer_joint_ids,
-    )
-
-    for index in range(4):
-        if loads[index] <= CONTACT_FORCE_EPS_N:
+    axes = data.xaxis[wheel_joint_ids]
+    directions = _rolling_directions(axes, normals)
+    ground = np.zeros(4)
+    rolling = np.zeros(4)
+    velocity = np.empty(6)
+    for i, body in enumerate(wheel_body_ids):
+        mujoco.mj_objectVelocity(
+            model, data, mujoco.mjtObj.mjOBJ_BODY, int(body), velocity, 0
+        )
+        omega = data.qvel[model.jnt_dofadr[wheel_joint_ids[i]]]
+        if not np.all(np.isfinite(points[i])):
+            ground[i] = velocity[3:] @ directions[i]
+            rolling[i] = omega * WHEEL_RADIUS_M
             continue
-
-        body_id = int(wheel_body_ids[index])
-        wheel_joint = int(wheel_joint_ids[index])
-        steer_joint = int(steer_joint_ids[index])
-
-        angular_speed_radps = float(
-            data.qvel[model.jnt_dofadr[wheel_joint]]
+        radius = points[i] - data.xipos[body]
+        moment_arm = np.cross(radius, directions[i])
+        rolling[i] = -omega * (axes[i] @ moment_arm)
+        ground[i] = (
+            velocity[3:] @ directions[i]
+            + velocity[:3] @ moment_arm
+            + rolling[i]
         )
+    return ground, rolling
 
-        wheel_speed_mps = (
-            angular_speed_radps * WHEEL_RADIUS_M
-        )
 
-        steering_angle = float(
-            data.qpos[model.jnt_qposadr[steer_joint]]
-        )
+def _wheel_slip(ground, rolling, loads) -> float:
+    speed = np.maximum(np.abs(ground), np.abs(rolling))
+    valid = (loads > CONTACT_FORCE_EPS_N) & (speed >= SLIP_MEASUREMENT_MIN_MPS)
+    slip = np.abs(rolling - ground) / np.maximum(speed, SLIP_SPEED_EPS_MPS)
+    return float(np.max(slip[valid], initial=0.0))
 
-        forward_body = np.array(
-            [
-                math.cos(steering_angle),
-                math.sin(steering_angle),
-                0.0,
-            ]
-        )
 
-        ground_speed_mps = float(ground_speeds[index])
-
-        if max(
-            abs(ground_speed_mps),
-            abs(wheel_speed_mps),
-        ) < SLIP_MEASUREMENT_MIN_MPS:
-            continue
-
-        denominator = max(
-            abs(ground_speed_mps),
-            abs(wheel_speed_mps),
-            SLIP_SPEED_EPS_MPS,
-        )
-
-        slip = (
-            abs(wheel_speed_mps - ground_speed_mps)
-            / denominator
-        )
-
-        maximum = max(maximum, slip)
-
-    return maximum
+def _gravity_compensation(model, data, joints, drives, normals, loads):
+    """Drive speed bias (rad/s) to supply the grade torque with a velocity servo."""
+    forward = _rolling_directions(data.xaxis[joints], normals)
+    support = np.maximum(0.0, loads)
+    fractions = support / max(1.0, float(support.sum()))
+    force = -(forward @ model.opt.gravity) * model.body_mass.sum() * fractions
+    return force * WHEEL_RADIUS_M / model.actuator_gainprm[drives, 0]
 
 
 def _apply_controls(
@@ -867,7 +757,7 @@ def _path_command(
 
     requested_wz = float(
         np.clip(
-            HEADING_GAIN * error,
+            HEADING_GAIN * error * desired_speed,
             -MAX_YAW_RATE_RADPS,
             MAX_YAW_RATE_RADPS,
         )
@@ -1217,7 +1107,7 @@ def run(
                     dtype=float,
                 )
 
-                loads = _wheel_loads(
+                loads, contact_centres, normals = _ground_contacts(
                     model,
                     data,
                     wheel_geom_sets,
@@ -1243,7 +1133,8 @@ def run(
                     settle_rates_since = None
 
                 driving = (
-                    elapsed >= MAX_SETTLE_TIME_S
+                    driving_started_at is not None
+                    or elapsed >= MAX_SETTLE_TIME_S
                     or (
                         settle_rates_since is not None
                         and elapsed - settle_rates_since
@@ -1442,12 +1333,10 @@ def run(
                         / maximum_commanded_speed
                     )
 
-                ground_speeds_mps = _wheel_ground_speeds(
-                    model,
-                    data,
-                    wheel_body_ids,
-                    steer_joints,
+                ground_speeds_mps, _ = _rolling_speeds(
+                    model, data, wheel_body_ids, wheel_joints, contact_centres, normals
                 )
+
 
                 traction_limits = (
                     TRACTION_SPEED_MARGIN
@@ -1484,6 +1373,12 @@ def run(
                     wheel_speeds_mps / WHEEL_RADIUS_M
                 )
 
+                wheel_targets += _gravity_compensation(
+                    model, data, wheel_joints, wheel_actuators, normals, filtered_loads
+                )
+                max_step = MAX_STEER_RATE_RADPS * CONTROL_DT_S
+                current = data.ctrl[steer_actuators]
+                steer_angles = current + np.clip(steer_angles - current, -max_step, max_step)
                 _apply_controls(
                     data,
                     arm_actuators,
@@ -1517,6 +1412,8 @@ def run(
                 if fell_over:
                     break
 
+                # Contacts and body poses from mj_step predate the last integration.
+                mujoco.mj_forward(model, data)
                 roll, pitch, _ = _orientation(data)
 
                 tilt_deg = math.degrees(
@@ -1553,7 +1450,7 @@ def run(
                 else:
                     tilt_samples.append(tilt_deg)
 
-                    loads = _wheel_loads(
+                    loads, support_points, normals = _ground_contacts(
                         model,
                         data,
                         wheel_geom_sets,
@@ -1573,10 +1470,6 @@ def run(
 
                     four_wheel_samples.append(all_loaded)
 
-                    support_points = np.asarray(
-                        data.xpos[wheel_body_ids],
-                        dtype=float,
-                    ).copy()
 
                     cog_world = _mass_centre(
                         model,
@@ -1594,14 +1487,11 @@ def run(
                         margin,
                     )
 
-                    slip = _wheel_slip(
-                        model,
-                        data,
-                        wheel_body_ids,
-                        wheel_joints,
-                        steer_joints,
-                        loads,
+                    ground, rolling = _rolling_speeds(
+                        model, data, wheel_body_ids, wheel_joints, support_points, normals
                     )
+                    slip = _wheel_slip(ground, rolling, loads)
+
 
                     maximum_slip = max(
                         maximum_slip,

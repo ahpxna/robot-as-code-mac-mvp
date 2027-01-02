@@ -34,10 +34,14 @@ UPPER_PIVOT_Z = 0.110
 STATIC_HEIGHT_MIN = -0.174
 STATIC_HEIGHT_MAX = 0.126
 WHEEL_RATE = 8230.0
+# Linearisation at the 205 mm installed length and 120 mm crank.
+CRANK_M = 0.120
+SHOCK_PRELOAD_TORQUE_NM = 70000.0 * (0.220 - 0.205) * CRANK_M
+SLIDER_FORCE_LIMIT_N = 5500.0
 DAMPING_RATIO = 0.6
 
 STEER_LIMIT_DEG = 45.0
-STEER_KP = 120.0
+STEER_KP = 800.0
 STEER_KV = 35.0
 STEER_TORQUE_LIMIT = 60.0
 
@@ -214,18 +218,25 @@ def _add_terrain(
     width: float,
     friction: float,
 ) -> None:
-    """Use MuJoCo's native height field to preserve non-convex terrain."""
+    """Use an exact plane for affine surfaces and a height field otherwise."""
     minimum = float(np.min(heights))
     maximum = float(np.max(heights))
     elevation_range = maximum - minimum
 
-    if elevation_range <= 1e-12:
+    dx = heights[0, -1] - heights[0, 0]
+    dy = heights[-1, 0] - heights[0, 0]
+    plane = (
+        heights[0, 0] + np.linspace(0, dx, heights.shape[1])
+        + np.linspace(0, dy, heights.shape[0])[:, None]
+    )
+    if np.allclose(heights, plane, rtol=0, atol=1e-12):
         _add(
             world,
             "geom",
             name="ground",
             type="plane",
-            pos=_vec(0, 0, minimum),
+            pos=_vec(0, 0, heights[0, 0] + (dx + dy) / 2),
+            zaxis=_vec(-dx / length, -dy / width, 1),
             size="20 20 0.1",
             friction=_vec(friction, 0.01, 0.001),
             condim="4",
@@ -470,14 +481,14 @@ def _corner(
         gaintype="fixed",
         gainprm=_vec(stiffness, 0, 0),
         biastype="affine",
-        biasprm=_vec(0, -stiffness, -damping),
+        biasprm=_vec(-SHOCK_PRELOAD_TORQUE_NM, -stiffness, -damping),
         ctrllimited="true",
         ctrlrange=_vec(
             -math.radians(ARM_LIMIT_DEG),
             math.radians(ARM_LIMIT_DEG),
         ),
         forcelimited="true",
-        forcerange="-3000 3000",
+        forcerange=_vec(-SLIDER_FORCE_LIMIT_N * CRANK_M, 0.0),
     )
 
     _add(
@@ -575,6 +586,8 @@ def build_xml(
         timestep=TIMESTEP,
         gravity="0 0 -9.81",
         integrator="implicitfast",
+        cone="elliptic",
+        impratio=10,
         iterations="100",
         ls_iterations="50",
         solver="Newton",
@@ -915,7 +928,7 @@ def _stand_test(height: float, label: str) -> None:
 
 
 def _terrain_self_check() -> None:
-    """Verify flat and sloped native height-field compilation."""
+    """Verify a level plane, an inclined plane and a non-planar height field."""
     rows, columns = 5, 5
 
     x = np.linspace(-0.2, 0.2, columns)
@@ -952,6 +965,15 @@ def _terrain_self_check() -> None:
         )
     )
 
+    plane_id = model.geom("ground").id
+    assert model.geom_type[plane_id] == mujoco.mjtGeom.mjGEOM_PLANE
+    direction = np.array([-0.1, -0.05, 1.0])
+    rotation = np.empty(9)
+    mujoco.mju_quat2Mat(rotation, model.geom_quat[plane_id])
+    assert np.allclose(rotation.reshape(3, 3)[:, 2], direction / np.linalg.norm(direction))
+
+    slope[2, 2] += 0.02
+    model = mujoco.MjModel.from_xml_string(build_xml(heights=slope, size=(0.4, 0.4)))
     terrain_id = mujoco.mj_name2id(
         model,
         mujoco.mjtObj.mjOBJ_GEOM,
