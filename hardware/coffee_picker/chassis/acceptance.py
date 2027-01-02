@@ -969,11 +969,9 @@ def _capture_frame(
 
 
 def _limits(
-    name: str,
     reached_goal: bool,
     max_tilt_deg: float,
     max_standing_tilt_deg: float,
-    unavoidable_tilt_deg: float,
     four_wheel_share: float,
     min_tipping_margin_m: float,
     max_slip: float,
@@ -983,15 +981,15 @@ def _limits(
         "reached_goal": reached_goal,
         "standing_tilt": (
             max_standing_tilt_deg
-            <= unavoidable_tilt_deg + STANDING_TILT_LIMIT_DEG
+            <= STANDING_TILT_LIMIT_DEG
         ),
         "driving_tilt": (
             max_tilt_deg
-            <= unavoidable_tilt_deg + DRIVING_TILT_LIMIT_DEG
+            <= DRIVING_TILT_LIMIT_DEG
         ),
         "tilt": (
             max_tilt_deg
-            <= unavoidable_tilt_deg + DRIVING_TILT_LIMIT_DEG
+            <= DRIVING_TILT_LIMIT_DEG
         ),
         "four_wheel_contact": (
             four_wheel_share >= MIN_FOUR_WHEEL_SHARE
@@ -1665,11 +1663,9 @@ def run(
         minimum_margin = -1.0
 
     checks = _limits(
-        name,
         reached_goal,
         max_tilt,
         max_standing_tilt,
-        unavoidable_tilt_deg,
         four_wheel_share,
         minimum_margin,
         maximum_slip,
